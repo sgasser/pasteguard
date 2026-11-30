@@ -236,6 +236,8 @@ function setupGracefulShutdown(stopCleanup: () => void) {
     })();
   }
 
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
+  // Bun's memoryPressure overload hides the inherited signal overloads.
+  const processEvents: NodeJS.EventEmitter = process;
+  processEvents.on("SIGTERM", shutdown);
+  processEvents.on("SIGINT", shutdown);
 }
