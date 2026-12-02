@@ -128,3 +128,5 @@ PasteGuard scans configured text roles in Anthropic requests. By default it scan
 - **Tool results** — Text content in tool responses
 
 Assistant messages and system prompts are available as scan roles, but are skipped by default. Add them to `pii_detection.scan_roles` or `secrets_detection.scan_roles` if you want PasteGuard to inspect them.
+
+PasteGuard also accepts the `tool_addition` and `tool_removal` blocks that Claude Code sends in system messages. When a `tool_addition` block defines a tool inline, PasteGuard scans the tool's description under the role of its message, so it follows `scan_roles` like other system text. A `tool_removal` block only names a tool, so PasteGuard has nothing to scan.
