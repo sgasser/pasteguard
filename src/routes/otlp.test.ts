@@ -210,6 +210,27 @@ describe("POST /otlp/v1/traces", () => {
     expect(res.status).toBe(400);
   });
 
+  test.each([
+    ["an object instead of the resourceSpans array", { resourceSpans: {} }],
+    ["a null resourceSpans entry", { resourceSpans: [null] }],
+    [
+      "an object instead of the attributes array",
+      { resourceSpans: [{ resource: { attributes: {} } }] },
+    ],
+    [
+      "a bare string instead of an AnyValue",
+      {
+        resourceSpans: [
+          { scopeSpans: [{ spans: [{ attributes: [{ key: "a", value: "john@example.com" }] }] }] },
+        ],
+      },
+    ],
+  ])("returns 400 for valid JSON with %s", async (_, body) => {
+    const res = await post(JSON.stringify(body), "application/json");
+    expect(res.status).toBe(400);
+    expect(captured).toBeUndefined();
+  });
+
   test("masks a JSON batch and forwards it with configured headers", async () => {
     const res = await post(JSON.stringify(batch), "application/json; charset=utf-8");
     expect(res.status).toBe(200);
