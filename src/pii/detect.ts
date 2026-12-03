@@ -271,7 +271,7 @@ export class PIIDetector {
         continue;
       }
 
-      if (!span.role || !scanRoles.has(span.role)) {
+      if (!span.alwaysScan && (!span.role || !scanRoles.has(span.role))) {
         spanEntities.push([]);
         continue;
       }
