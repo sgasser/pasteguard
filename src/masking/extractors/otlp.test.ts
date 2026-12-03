@@ -41,7 +41,7 @@ const batch: OtlpTraceRequest = {
 };
 
 describe("otlpTraceExtractor.extractTexts", () => {
-  test("collects every string attribute value, including nested and empty ones, as role user", () => {
+  test("collects every string attribute value, including nested and empty ones, as always scanned", () => {
     const spans = otlpTraceExtractor.extractTexts(batch);
     expect(spans.map((s) => s.text)).toEqual([
       "agent",
@@ -52,7 +52,7 @@ describe("otlpTraceExtractor.extractTexts", () => {
       "ev",
       "ln",
     ]);
-    expect(spans.every((s) => s.role === "user")).toBe(true);
+    expect(spans.every((s) => s.alwaysScan)).toBe(true);
     expect(spans[2].path).toBe(
       "/resourceSpans/0/scopeSpans/0/spans/0/attributes/0/value/stringValue",
     );
