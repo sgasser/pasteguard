@@ -89,6 +89,13 @@ describe("json codec", () => {
     expect(() => decodeTraceRequest(ok, "json")).not.toThrow();
   });
 
+  test("rejects a stringValue that is not a string, which the extractor would skip unmasked", () => {
+    const body = new TextEncoder().encode(
+      '{"resourceSpans":[{"scopeSpans":[{"spans":[{"attributes":[{"key":"a","value":{"stringValue":["john@example.com"]}}]}]}]}]}',
+    );
+    expect(() => decodeTraceRequest(body, "json")).toThrow(/stringValue/);
+  });
+
   test("rejects a non-object body", () => {
     const bytes = new TextEncoder().encode("[1,2,3]");
     expect(() => decodeTraceRequest(bytes, "json")).toThrow();
