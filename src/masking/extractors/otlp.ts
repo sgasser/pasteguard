@@ -16,10 +16,6 @@ import type {
 } from "../../otlp/codec";
 import type { MaskedSpan, RequestExtractor, TextSpan } from "../types";
 
-// Telemetry carries user-originated content; "user" is in the default
-// scan_roles so the detector scans every span without a config change.
-const TELEMETRY_ROLE = "user";
-
 function collectValue(value: OtlpAnyValue | undefined, path: string, out: TextSpan[]): void {
   if (!value) return;
   if (typeof value.stringValue === "string") {
@@ -28,7 +24,7 @@ function collectValue(value: OtlpAnyValue | undefined, path: string, out: TextSp
       path: `${path}/stringValue`,
       messageIndex: out.length,
       partIndex: 0,
-      role: TELEMETRY_ROLE,
+      alwaysScan: true,
     });
   }
   for (const [i, item] of (value.arrayValue?.values ?? []).entries()) {

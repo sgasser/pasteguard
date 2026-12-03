@@ -1,51 +1,36 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { Hono } from "hono";
-import type { RequestExtractor } from "../masking/types";
 import { decodeTraceRequest, encodeTraceRequest, type OtlpTraceRequest } from "../otlp/codec";
-import type { PIIDetectionResult, PIIEntity } from "../pii/detect";
-import { createPIIResultFromSpans } from "../test-utils/detection-results";
+import type { PIIEntity } from "../pii/detect";
 
-// Fake detector: flags email addresses and the name "Max Mustermann" in every extracted span.
-const mockAnalyzeRequest = mock(
-  async (
-    request: unknown,
-    extractor: RequestExtractor<unknown, unknown>,
-  ): Promise<PIIDetectionResult> => {
-    const spans = extractor.extractTexts(request);
-    const spanEntities = spans.map((span) => {
-      const entities: PIIEntity[] = [];
-      for (const m of span.text.matchAll(/[\w.+-]+@[\w-]+\.[\w.]+/g)) {
-        entities.push({
-          entity_type: "EMAIL_ADDRESS",
-          start: m.index,
-          end: m.index + m[0].length,
-          score: 0.99,
-        });
-      }
-      for (const m of span.text.matchAll(/Max Mustermann/g)) {
-        entities.push({
-          entity_type: "PERSON",
-          start: m.index,
-          end: m.index + m[0].length,
-          score: 0.95,
-        });
-      }
-      return entities;
+// Fake detector service: flags email addresses and the name "Max Mustermann".
+// The real PIIDetector.analyzeRequest runs around it, scan_roles filter included.
+const mockDetectPII = mock(async (text: string): Promise<PIIEntity[]> => {
+  const entities: PIIEntity[] = [];
+  for (const m of text.matchAll(/[\w.+-]+@[\w-]+\.[\w.]+/g)) {
+    entities.push({
+      entity_type: "EMAIL_ADDRESS",
+      start: m.index,
+      end: m.index + m[0].length,
+      score: 0.99,
     });
-    return createPIIResultFromSpans(spanEntities, { scanTimeMs: 1 });
-  },
-);
+  }
+  for (const m of text.matchAll(/Max Mustermann/g)) {
+    entities.push({
+      entity_type: "PERSON",
+      start: m.index,
+      end: m.index + m[0].length,
+      score: 0.95,
+    });
+  }
+  return entities;
+});
 const mockLogRequest = mock(() => {});
 
 const realDetect = await import("../pii/detect");
-mock.module("../pii/detect", () => ({
-  ...realDetect,
-  getPIIDetector: () => ({
-    analyzeRequest: mockAnalyzeRequest,
-    detectPII: mock(() => Promise.resolve([])),
-    healthCheck: mock(() => Promise.resolve(true)),
-  }),
-}));
+const detector = new realDetect.PIIDetector();
+detector.detectPII = mockDetectPII;
+mock.module("../pii/detect", () => ({ ...realDetect, getPIIDetector: () => detector }));
 
 const realLogger = await import("../logging/logger");
 mock.module("../logging/logger", () => ({ ...realLogger, logRequest: mockLogRequest }));
@@ -60,6 +45,7 @@ const config = getConfig();
 const originalFetch = globalThis.fetch;
 const originalTelemetry = structuredClone(config.telemetry);
 const originalSecrets = structuredClone(config.secrets_detection);
+const originalPII = structuredClone(config.pii_detection);
 const FORWARD_URL = "http://collector.test/v1/traces";
 
 interface CapturedForward {
@@ -135,6 +121,14 @@ const batch: OtlpTraceRequest = {
   ],
 };
 
+const batchWithSecret: OtlpTraceRequest = structuredClone(batch);
+batchWithSecret.resourceSpans![0].scopeSpans![0].spans![1].attributes = [
+  {
+    key: "args",
+    value: { stringValue: "key sk-proj-abc123def456ghi789jkl012mno345pqr678stu901vwx" },
+  },
+];
+
 function post(body: BodyInit, contentType: string, extraHeaders: Record<string, string> = {}) {
   return app.request("/otlp/v1/traces", {
     method: "POST",
@@ -145,7 +139,7 @@ function post(body: BodyInit, contentType: string, extraHeaders: Record<string, 
 
 beforeEach(() => {
   captured = undefined;
-  mockAnalyzeRequest.mockClear();
+  mockDetectPII.mockClear();
   mockLogRequest.mockClear();
   config.telemetry.otlp_forward = {
     url: FORWARD_URL,
@@ -155,7 +149,6 @@ beforeEach(() => {
   config.secrets_detection.enabled = true;
   config.secrets_detection.action = "block";
   config.secrets_detection.entities = ["API_KEY_SK"];
-  config.secrets_detection.scan_roles = ["user"];
   stubForward();
 });
 
@@ -163,6 +156,7 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
   config.telemetry = structuredClone(originalTelemetry);
   config.secrets_detection = structuredClone(originalSecrets);
+  config.pii_detection = structuredClone(originalPII);
 });
 
 describe("POST /otlp/v1/traces", () => {
@@ -256,18 +250,23 @@ describe("POST /otlp/v1/traces", () => {
   });
 
   test("masks secrets per attribute even when the configured action is block", async () => {
-    const withSecret: OtlpTraceRequest = structuredClone(batch);
-    withSecret.resourceSpans![0].scopeSpans![0].spans![1].attributes = [
-      {
-        key: "args",
-        value: { stringValue: "key sk-proj-abc123def456ghi789jkl012mno345pqr678stu901vwx" },
-      },
-    ];
-    const res = await post(JSON.stringify(withSecret), "application/json");
+    const res = await post(JSON.stringify(batchWithSecret), "application/json");
     expect(res.status).toBe(200);
     const forwarded = new TextDecoder().decode(captured?.body);
     expect(forwarded).not.toContain("sk-proj-abc123");
     expect(forwarded).toContain("[[API_KEY_SK_1]]");
+    expect(res.headers.get("X-PasteGuard-Secrets-Masked")).toBe("true");
+  });
+
+  test("masks PII and secrets regardless of the chat scan_roles", async () => {
+    config.pii_detection.scan_roles = ["system"];
+    config.secrets_detection.scan_roles = ["system"];
+    const res = await post(JSON.stringify(batchWithSecret), "application/json");
+    expect(res.status).toBe(200);
+    const forwarded = new TextDecoder().decode(captured?.body);
+    expect(forwarded).not.toContain("john@example.com");
+    expect(forwarded).not.toContain("sk-proj-abc123");
+    expect(res.headers.get("X-PasteGuard-PII-Detected")).toBe("true");
     expect(res.headers.get("X-PasteGuard-Secrets-Masked")).toBe("true");
   });
 
@@ -281,7 +280,7 @@ describe("POST /otlp/v1/traces", () => {
   test("returns 503 and forwards nothing when the detector fails", async () => {
     const originalConsoleError = console.error;
     console.error = mock(() => {}) as typeof console.error;
-    mockAnalyzeRequest.mockImplementationOnce(() => Promise.reject(new Error("detector down")));
+    mockDetectPII.mockImplementationOnce(() => Promise.reject(new Error("detector down")));
     try {
       const res = await post(JSON.stringify(batch), "application/json");
       expect(res.status).toBe(503);
