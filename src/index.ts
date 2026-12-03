@@ -130,6 +130,10 @@ async function validateStartup() {
 }
 
 function printStartupBanner(config: ReturnType<typeof getConfig>, host: string, port: number) {
+  // Origin and path only: the forward URL may carry credentials or a token in userinfo or query.
+  const otlpTarget = config.telemetry.otlp_forward
+    ? new URL(config.telemetry.otlp_forward.url)
+    : undefined;
   const modeInfo =
     config.mode === "route"
       ? `
@@ -160,7 +164,7 @@ OpenAI API: http://${host}:${port}/openai/v1/chat/completions
 Anthropic:  http://${host}:${port}/anthropic/v1/messages
 Codex:      http://${host}:${port}/codex
 Mask API:   http://${host}:${port}/api/mask
-OTLP:       ${config.telemetry.otlp_forward ? `http://${host}:${port}/otlp/v1/traces → ${config.telemetry.otlp_forward.url}` : "disabled"}
+OTLP:       ${otlpTarget ? `http://${host}:${port}/otlp/v1/traces → ${otlpTarget.origin}${otlpTarget.pathname}` : "disabled"}
 Health:     http://${host}:${port}/health
 Info:       http://${host}:${port}/info
 Dashboard:  ${config.dashboard.enabled ? `http://${host}:${port}/dashboard` : "disabled"}

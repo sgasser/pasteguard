@@ -140,6 +140,9 @@ async function tracesHandler(c: Context) {
       method: "POST",
       headers: forwardHeaders,
       body,
+      // A followed 301/302 turns the POST into a bodyless GET that can answer 200,
+      // and 307/308 re-send the configured headers to another host. Surface it instead.
+      redirect: "manual",
       signal: forward.timeout_ms > 0 ? AbortSignal.timeout(forward.timeout_ms) : undefined,
     });
     // Read inside the guard: a target that stalls or resets mid-body is a 502 too.

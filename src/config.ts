@@ -180,7 +180,20 @@ const DashboardSchema = z.object({
 
 const OtlpForwardSchema = z.object({
   url: z.string().url(),
-  headers: z.record(z.string(), z.string()).default({}),
+  headers: z
+    .record(z.string(), z.string())
+    .refine(
+      (headers) => {
+        try {
+          new Headers(headers);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      { message: "Invalid HTTP header name or value" },
+    )
+    .default({}),
   timeout_ms: z.coerce.number().int().min(0).default(10000),
 });
 

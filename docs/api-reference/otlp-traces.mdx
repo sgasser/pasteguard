@@ -124,3 +124,5 @@ Each batch appears in the dashboard with model `otlp/traces`.
 | 415 | Unsupported `Content-Type` or a `Content-Encoding` header other than `identity` |
 | 502 | Forward target unreachable or timed out |
 | 503 | PII detector unavailable; nothing is forwarded |
+
+Redirects from the forward target are not followed: its 3xx response is returned as received, so set `url` to the final address.
