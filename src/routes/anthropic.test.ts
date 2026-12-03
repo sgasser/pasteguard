@@ -23,7 +23,9 @@ mock.module("../pii/detect", () => ({
   }),
 }));
 
+const realLogger = await import("../logging/logger");
 mock.module("../logging/logger", () => ({
+  ...realLogger,
   logRequest: mockLogRequest,
 }));
 

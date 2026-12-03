@@ -5,7 +5,9 @@ import type { PIIEntity } from "../pii/detect";
 const mockDetectPII = mock<(text: string) => Promise<PIIEntity[]>>(() => Promise.resolve([]));
 
 // Mock the logger to avoid database operations
+const realLogger = await import("../logging/logger");
 mock.module("../logging/logger", () => ({
+  ...realLogger,
   logRequest: mock(() => {}),
   normalizeRequestSource: mock((provider: string, sourceHeader?: string | null) =>
     provider === "api" && sourceHeader === "browser-extension" ? "browser_extension" : provider,
