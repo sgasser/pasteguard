@@ -619,4 +619,23 @@ telemetry:
       cleanupConfig(path);
     }
   });
+
+  test("telemetry.otlp_forward rejects headers that fetch cannot send", () => {
+    const path = writeConfig(`
+mode: mask
+providers: {}
+pii_detection:
+  detector_url: http://localhost:5002
+telemetry:
+  otlp_forward:
+    url: http://collector:4318/v1/traces
+    headers:
+      "bad name": value
+`);
+    try {
+      expect(() => loadConfig(path)).toThrow();
+    } finally {
+      cleanupConfig(path);
+    }
+  });
 });

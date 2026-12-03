@@ -50,6 +50,7 @@ const FORWARD_URL = "http://collector.test/v1/traces";
 
 interface CapturedForward {
   url: string;
+  redirect: RequestRedirect | undefined;
   contentType: string | undefined;
   headers: Record<string, string>;
   body: Uint8Array;
@@ -65,6 +66,7 @@ function stubForward(status = 200, responseBody = "{}", responseType = "applicat
     });
     captured = {
       url: String(target),
+      redirect: init?.redirect,
       contentType: headers.get("content-type") ?? undefined,
       headers: all,
       body: new Uint8Array(init?.body as Uint8Array),
@@ -337,6 +339,13 @@ describe("POST /otlp/v1/traces", () => {
     const res = await post(JSON.stringify(batch), "application/json");
     expect(res.status).toBe(200);
     expect(captured?.contentType).toBe("application/json");
+  });
+
+  test("does not follow redirects from the forward target", async () => {
+    stubForward(301, "");
+    const res = await post(JSON.stringify(batch), "application/json");
+    expect(captured?.redirect).toBe("manual");
+    expect(res.status).toBe(301);
   });
 
   test("logs one dashboard entry per batch", async () => {
