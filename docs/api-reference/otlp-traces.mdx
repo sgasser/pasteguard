@@ -119,7 +119,7 @@ Each batch appears in the dashboard with model `otlp/traces`.
 
 | Status | When |
 |--------|------|
-| 400 | Body could not be decoded in the declared encoding |
+| 400 | Body could not be decoded in the declared encoding, or OTLP/JSON with snake_case field names, a non-string `stringValue` or a structure that doesn't match `ExportTraceServiceRequest` |
 | 404 | `telemetry.otlp_forward.url` is not configured |
 | 415 | Unsupported `Content-Type` or a `Content-Encoding` header other than `identity` |
 | 502 | Forward target unreachable or timed out |
