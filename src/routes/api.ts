@@ -123,7 +123,10 @@ async function maskHandler(c: Context, getDetector: DetectorProvider) {
   }
   if (request.startFrom) {
     for (const [type, count] of Object.entries(request.startFrom)) {
-      context.counters[type] = count;
+      // Only raise counters, never lower them: an existing conversation has
+      // already assigned lower-numbered placeholders that must stay valid,
+      // so a lower startFrom value is ignored.
+      context.counters[type] = Math.max(context.counters[type] ?? 0, count);
     }
   }
 
