@@ -12,6 +12,11 @@ const noPII: PIIDetectionResult = {
 };
 const mockAnalyzeRequest = mock<() => Promise<PIIDetectionResult>>(() => Promise.resolve(noPII));
 const mockLogRequest = mock(() => {});
+// Spread the real module into the mock so every export (e.g. getLogger)
+// stays available: mock.module replaces the module in the registry for the
+// rest of the bun test process, and a partial mock would break later test
+// files that import other exports.
+const realLogger = await import("../logging/logger");
 
 mock.module("../pii/detect", () => ({
   PIIDetector,
@@ -24,6 +29,7 @@ mock.module("../pii/detect", () => ({
 }));
 
 mock.module("../logging/logger", () => ({
+  ...realLogger,
   logRequest: mockLogRequest,
 }));
 

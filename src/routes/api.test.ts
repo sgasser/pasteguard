@@ -5,8 +5,13 @@ import type { PIIEntity } from "../pii/detect";
 
 const mockDetectPII = mock<(text: string) => Promise<PIIEntity[]>>(() => Promise.resolve([]));
 
-// Mock the logger to avoid database operations
+// Mock the logger to avoid database operations. The real module is spread
+// into the mock so every export (e.g. getLogger) stays available: mock.module
+// replaces the module in the registry for the rest of the bun test process,
+// and a partial mock would break later test files that import other exports.
+const realLogger = await import("../logging/logger");
 mock.module("../logging/logger", () => ({
+  ...realLogger,
   logRequest: mock(() => {}),
   normalizeRequestSource: mock((provider: string, sourceHeader?: string | null) =>
     provider === "api" && sourceHeader === "browser-extension" ? "browser_extension" : provider,
