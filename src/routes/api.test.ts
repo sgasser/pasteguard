@@ -617,7 +617,7 @@ describe("POST /api/mask with conversation_id", () => {
     expect(getConversationStore().size).toBe(0);
   });
 
-  test("startFrom overrides conversation counters", async () => {
+  test("startFrom raises conversation counters", async () => {
     mockDetectPII.mockResolvedValueOnce([{ entity_type: "PERSON", start: 0, end: 4, score: 0.9 }]);
     await mask({ text: "John", conversation_id: "conv-1" });
 
@@ -629,6 +629,29 @@ describe("POST /api/mask with conversation_id", () => {
     });
     expect(second.masked).toBe("[[PERSON_6]]");
     expect(second.counters.PERSON).toBe(6);
+  });
+
+  test("a lower startFrom does not renumber existing conversation placeholders", async () => {
+    mockDetectPII.mockResolvedValueOnce([{ entity_type: "PERSON", start: 0, end: 4, score: 0.9 }]);
+    await mask({ text: "John", conversation_id: "conv-1" });
+
+    mockDetectPII.mockResolvedValueOnce([{ entity_type: "PERSON", start: 0, end: 4, score: 0.9 }]);
+    const second = await mask({
+      text: "Jane",
+      conversation_id: "conv-1",
+      startFrom: { PERSON: 0 },
+    });
+    // Jane gets the next number; John keeps [[PERSON_1]]
+    expect(second.masked).toBe("[[PERSON_2]]");
+    expect(second.context["[[PERSON_1]]"]).toBe("John");
+    expect(second.context["[[PERSON_2]]"]).toBe("Jane");
+
+    // A value that was already masked keeps its placeholder and unmasks to
+    // the right value
+    mockDetectPII.mockResolvedValueOnce([{ entity_type: "PERSON", start: 0, end: 4, score: 0.9 }]);
+    const third = await mask({ text: "John", conversation_id: "conv-1" });
+    expect(third.masked).toBe("[[PERSON_1]]");
+    expect(third.context["[[PERSON_1]]"]).toBe("John");
   });
 
   test("conversation state persists across requests without entities", async () => {
