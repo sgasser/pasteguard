@@ -80,7 +80,7 @@ conversation_persistence:
 | `ttl_hours` | `24` | Idle time before a conversation is forgotten |
 | `max_conversations` | `10000` | Maximum number of tracked conversations (least recently used evicted first) |
 
-Disabled by default because it retains PII mappings in memory. State is kept in memory only: it is lost when the process restarts and is not shared across multiple server instances.
+Disabled by default because it retains PII mappings in memory. State is kept in memory only: it is lost when the process restarts and is not shared across multiple server instances. `/api/mask` has no authentication, so the `conversation_id` is the only access control to the stored state — use random, unguessable IDs (e.g. UUIDs). See the [Mask API](/api-reference/mask) docs.
 
 ## Response Headers
 
