@@ -38,7 +38,7 @@ X-PasteGuard-Source: browser-extension
 |-----------|------|----------|-------------|
 | `text` | string | Yes | Text to scan and mask |
 | `startFrom` | object | No | Counter values to continue numbering from previous calls |
-| `conversation_id` | string | No | Conversation identifier. When set, placeholder mapping and counters are kept on the server across requests that reuse the same ID |
+| `conversation_id` | string | No | Conversation identifier. When set, placeholder mapping and counters are kept on the server across requests that reuse the same ID. Use an unguessable value (e.g. a UUID) — the ID is the only access control to the stored mapping |
 | `detect` | array | No | What to detect: `["pii"]`, `["secrets"]`, or `["pii", "secrets"]` (default: both) |
 
 ## Response
@@ -158,6 +158,9 @@ With `startFrom` alone, numbering continues, but a value that reappears later st
 
 Pass a `conversation_id` and PasteGuard keeps the placeholder mapping and counters for that conversation on the server. Values seen earlier in the conversation keep their placeholder, and numbering continues automatically — no `startFrom` round-tripping needed.
 
+> [!WARNING]
+> `/api/mask` has no authentication: the `conversation_id` is the **only access control** to the stored state, and every response returns the whole conversation's mapping in plaintext (`context`). Anyone who can reach the server and knows or guesses the ID can read every value masked in that conversation. Use a random, high-entropy ID (e.g. a UUIDv4) and treat it like a secret.
+
 **First request:**
 
 ```bash
@@ -165,7 +168,7 @@ curl -X POST http://localhost:3000/api/mask \
   -H "Content-Type: application/json" \
   -d '{
     "text": "Contact john@example.com",
-    "conversation_id": "chat-42"
+    "conversation_id": "c4a1f2e8-7b3d-4f6a-9e2c-1d8b5a0e3f72"
   }'
 ```
 
@@ -187,7 +190,7 @@ curl -X POST http://localhost:3000/api/mask \
   -H "Content-Type: application/json" \
   -d '{
     "text": "Also reach out to jane@example.com and john@example.com",
-    "conversation_id": "chat-42"
+    "conversation_id": "c4a1f2e8-7b3d-4f6a-9e2c-1d8b5a0e3f72"
   }'
 ```
 
