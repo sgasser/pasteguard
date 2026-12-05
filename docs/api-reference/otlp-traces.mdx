@@ -88,7 +88,7 @@ The detector is called once per string attribute value, one call after another, 
 - String attribute values on resources, instrumentation scopes, spans, span events and span links, including strings nested in array and key-value list values
 - Secrets are masked per attribute when secrets detection is enabled (the default), even when `secrets_detection.action` is `block` or `route_local`, so the batch still arrives and the incident stays visible
 
-Not masked: span names, event names, span status messages, attribute keys, numeric, boolean and bytes values.
+Not masked: span and event names, span status messages, attribute keys, instrumentation scope names and versions, `schemaUrl`, `traceState`, `entityRefs`, and numeric, boolean and bytes values.
 
 Fields that opentelemetry-proto v1.9.0 doesn't define are dropped before forwarding, in both encodings, so an unknown field can't carry text past the scan.
 
