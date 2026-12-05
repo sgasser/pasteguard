@@ -131,6 +131,10 @@ batchWithSecret.resourceSpans![0].scopeSpans![0].spans![1].attributes = [
   },
 ];
 
+const withAttribute = (value: unknown) => ({
+  resourceSpans: [{ scopeSpans: [{ spans: [{ attributes: [{ key: "a", value }] }] }] }],
+});
+
 function post(body: BodyInit, contentType: string, extraHeaders: Record<string, string> = {}) {
   return app.request("/otlp/v1/traces", {
     method: "POST",
@@ -219,14 +223,10 @@ describe("POST /otlp/v1/traces", () => {
       "an object instead of the attributes array",
       { resourceSpans: [{ resource: { attributes: {} } }] },
     ],
-    [
-      "a bare string instead of an AnyValue",
-      {
-        resourceSpans: [
-          { scopeSpans: [{ spans: [{ attributes: [{ key: "a", value: "john@example.com" }] }] }] },
-        ],
-      },
-    ],
+    ["a bare string instead of an AnyValue", withAttribute("john@example.com")],
+    ["a string in boolValue", withAttribute({ boolValue: "john@example.com" })],
+    ["a non-decimal string in intValue", withAttribute({ intValue: "john@example.com" })],
+    ["a non-base64 bytesValue", withAttribute({ bytesValue: "john@example.com" })],
   ])("returns 400 for valid JSON with %s", async (_, body) => {
     const res = await post(JSON.stringify(body), "application/json");
     expect(res.status).toBe(400);
@@ -256,6 +256,20 @@ describe("POST /otlp/v1/traces", () => {
     expect(spans[1].attributes?.[0].value?.stringValue).toBe("[[PERSON_1]]");
     expect(spans[0].name).toBe("chat");
     expect(res.headers.get("X-PasteGuard-PII-Detected")).toBe("true");
+  });
+
+  test("drops unknown JSON fields instead of forwarding their text unscanned", async () => {
+    const withUnknown = structuredClone(batch) as OtlpTraceRequest & { extra?: string };
+    withUnknown.extra = "Call Max Mustermann";
+    const span = withUnknown.resourceSpans![0].scopeSpans![0].spans![0];
+    span.note = "john@example.com";
+    const res = await post(JSON.stringify(withUnknown), "application/json");
+    expect(res.status).toBe(200);
+    const forwarded = new TextDecoder().decode(captured?.body);
+    expect(forwarded).not.toContain("john@example.com");
+    expect(forwarded).not.toContain("Max Mustermann");
+    expect(forwarded).not.toContain('"note"');
+    expect(forwarded).toContain("Mail [[EMAIL_ADDRESS_1]] about [[PERSON_1]]");
   });
 
   test("masks a protobuf batch and forwards protobuf", async () => {

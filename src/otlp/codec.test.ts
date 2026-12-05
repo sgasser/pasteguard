@@ -89,11 +89,83 @@ describe("json codec", () => {
     expect(() => decodeTraceRequest(ok, "json")).not.toThrow();
   });
 
-  test("rejects a stringValue that is not a string, which the extractor would skip unmasked", () => {
-    const body = new TextEncoder().encode(
-      '{"resourceSpans":[{"scopeSpans":[{"spans":[{"attributes":[{"key":"a","value":{"stringValue":["john@example.com"]}}]}]}]}]}',
+  const withValue = (value: unknown) =>
+    new TextEncoder().encode(
+      JSON.stringify({
+        resourceSpans: [{ scopeSpans: [{ spans: [{ attributes: [{ key: "a", value }] }] }] }],
+      }),
     );
-    expect(() => decodeTraceRequest(body, "json")).toThrow(/stringValue/);
+
+  test.each([
+    ["stringValue", { stringValue: ["john@example.com"] }],
+    ["boolValue", { boolValue: "john@example.com" }],
+    ["intValue", { intValue: "john@example.com" }],
+    ["intValue", { intValue: 1.5 }],
+    ["doubleValue", { doubleValue: "john@example.com" }],
+    ["bytesValue", { bytesValue: 42 }],
+    ["bytesValue", { bytesValue: "john@example.com" }],
+    ["bytesValue", { bytesValue: "not base64!" }],
+  ])("rejects a wrongly typed %s, which would be forwarded unscanned", (field, value) => {
+    expect(() => decodeTraceRequest(withValue(value), "json")).toThrow(field);
+  });
+
+  test("accepts base64 bytesValue, standard and URL-safe", () => {
+    for (const bytesValue of ["", "YQ==", "YQ", "YWxpY2U=", "-_-_"]) {
+      expect(() => decodeTraceRequest(withValue({ bytesValue }), "json")).not.toThrow();
+    }
+  });
+
+  test("rejects a wrongly typed span field", () => {
+    const body = new TextEncoder().encode(
+      '{"resourceSpans":[{"scopeSpans":[{"spans":[{"name":{"text":"john@example.com"}}]}]}]}',
+    );
+    expect(() => decodeTraceRequest(body, "json")).toThrow(/name/);
+  });
+
+  test("accepts proto3 JSON forms of numbers", () => {
+    for (const value of [
+      { intValue: "-42" },
+      { intValue: 42 },
+      { doubleValue: 1.5 },
+      { doubleValue: "NaN" },
+      { boolValue: false },
+    ]) {
+      expect(() => decodeTraceRequest(withValue(value), "json")).not.toThrow();
+    }
+  });
+
+  test("drops unknown fields at every level, like the protobuf path", () => {
+    const body = new TextEncoder().encode(
+      JSON.stringify({
+        extra: "john@example.com",
+        resourceSpans: [
+          {
+            scopeSpans: [
+              {
+                spans: [
+                  {
+                    name: "chat",
+                    note: "john@example.com",
+                    attributes: [
+                      { key: "a", value: { stringValue: "x", note: "john@example.com" } },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(decodeTraceRequest(body, "json")).toEqual({
+      resourceSpans: [
+        {
+          scopeSpans: [
+            { spans: [{ name: "chat", attributes: [{ key: "a", value: { stringValue: "x" } }] }] },
+          ],
+        },
+      ],
+    });
   });
 
   test("rejects a non-object body", () => {
