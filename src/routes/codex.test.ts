@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { Hono } from "hono";
 import { getConfig } from "../config";
+import { getLogger, Logger, normalizeRequestSource } from "../logging/logger";
 import { filterAllowlistedEntities, type PIIDetectionResult, PIIDetector } from "../pii/detect";
 
 const mockAnalyzeRequest = mock<() => Promise<PIIDetectionResult>>(() =>
@@ -24,7 +25,10 @@ mock.module("../pii/detect", () => ({
 }));
 
 mock.module("../logging/logger", () => ({
+  getLogger,
+  Logger,
   logRequest: mockLogRequest,
+  normalizeRequestSource,
 }));
 
 const { codexRoutes } = await import("./codex");
