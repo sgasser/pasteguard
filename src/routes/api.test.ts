@@ -1,15 +1,16 @@
 import { describe, expect, mock, test } from "bun:test";
 import { Hono } from "hono";
+import { getLogger, Logger, normalizeRequestSource } from "../logging/logger";
 import type { PIIEntity } from "../pii/detect";
 
 const mockDetectPII = mock<(text: string) => Promise<PIIEntity[]>>(() => Promise.resolve([]));
 
 // Mock the logger to avoid database operations
 mock.module("../logging/logger", () => ({
+  getLogger,
+  Logger,
   logRequest: mock(() => {}),
-  normalizeRequestSource: mock((provider: string, sourceHeader?: string | null) =>
-    provider === "api" && sourceHeader === "browser-extension" ? "browser_extension" : provider,
-  ),
+  normalizeRequestSource,
 }));
 
 // Enable every secret type so the ordering test doesn't depend on the ambient config.
