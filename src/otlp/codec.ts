@@ -99,41 +99,70 @@ export function encodingFromContentType(contentType: string | undefined): OtlpEn
   return undefined;
 }
 
-// The extractor only knows the lowerCamelCase field names of OTLP/JSON and
-// string values of type string. A snake_case body (the proto names, which some
-// parsers also accept) or a non-string stringValue (protobufjs fromObject
-// coerces it, so the structure check below passes) would be forwarded with
-// nothing masked, so reject both.
-function assertMaskableShape(node: unknown): void {
-  if (Array.isArray(node)) {
-    for (const item of node) assertMaskableShape(item);
-  } else if (node && typeof node === "object") {
-    for (const [key, value] of Object.entries(node)) {
-      if (key.includes("_")) {
-        throw new Error(`OTLP/JSON field names must be lowerCamelCase (got "${key}")`);
+const INTEGER = /^-?\d+$/;
+const DOUBLE_TOKENS = new Set(["NaN", "Infinity", "-Infinity"]);
+// proto3 JSON allows standard and URL-safe base64, with or without padding.
+const BASE64 = /^[A-Za-z0-9+/_-]*={0,2}$/;
+
+function isBase64(value: string): boolean {
+  return BASE64.test(value) && value.replace(/=+$/, "").length % 4 !== 1;
+}
+
+function isValidScalar(value: unknown, field: protobuf.Field): boolean {
+  if (field.resolvedType instanceof protobuf.Enum) {
+    return typeof value === "number" || typeof value === "string";
+  }
+  if (field.type === "string") return typeof value === "string";
+  // bytes is a base64 string in OTLP/JSON and the extractor doesn't scan it, so
+  // anything that isn't base64 is text that would be forwarded unmasked.
+  if (field.type === "bytes") return typeof value === "string" && isBase64(value);
+  if (field.type === "bool") return typeof value === "boolean";
+  if (field.type === "double" || field.type === "float") {
+    return typeof value === "number" || (typeof value === "string" && DOUBLE_TOKENS.has(value));
+  }
+  // Integer types; proto3 JSON allows decimal strings for all of them.
+  return Number.isInteger(value) || (typeof value === "string" && INTEGER.test(value));
+}
+
+// The original JSON is forwarded, so it must hold exactly what the extractor
+// scans. protobufjs fromObject would coerce wrong types and ignore unknown
+// keys, which let text through unscanned. Instead, walk the JSON along the
+// schema: reject snake_case names (the extractor only knows lowerCamelCase)
+// and wrongly typed values, and drop unknown fields like the protobuf path does.
+function sanitizeMessage(node: unknown, type: protobuf.Type): void {
+  if (typeof node !== "object" || node === null || Array.isArray(node)) {
+    throw new Error(`OTLP/JSON ${type.name} must be an object`);
+  }
+  const object = node as Record<string, unknown>;
+  for (const [key, value] of Object.entries(object)) {
+    if (key.includes("_")) {
+      throw new Error(`OTLP/JSON field names must be lowerCamelCase (got "${key}")`);
+    }
+    const field = type.fields[key];
+    if (!field) {
+      delete object[key];
+      continue;
+    }
+    if (value === null) continue;
+    if (field.repeated && !Array.isArray(value)) {
+      throw new Error(`OTLP/JSON field "${key}" must be an array`);
+    }
+    for (const item of field.repeated ? (value as unknown[]) : [value]) {
+      if (field.resolvedType instanceof protobuf.Type) sanitizeMessage(item, field.resolvedType);
+      else if (!isValidScalar(item, field)) {
+        throw new Error(`OTLP/JSON field "${key}" must be of type ${field.type}`);
       }
-      if (key === "stringValue" && value !== null && typeof value !== "string") {
-        throw new Error("OTLP/JSON stringValue must be a string");
-      }
-      assertMaskableShape(value);
     }
   }
 }
 
 export function decodeTraceRequest(body: Uint8Array, encoding: OtlpEncoding): OtlpTraceRequest {
+  const type = loadRequestType();
   if (encoding === "json") {
     const parsed: unknown = JSON.parse(new TextDecoder().decode(body));
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      throw new Error("OTLP JSON body must be an object");
-    }
-    assertMaskableShape(parsed);
-    // Throws on a wrong structure (an object where OTLP has an array, a bare
-    // string as an attribute value) that the extractor would crash on or skip,
-    // forwarding the value unmasked.
-    loadRequestType().fromObject(parsed);
+    sanitizeMessage(parsed, type);
     return parsed as OtlpTraceRequest;
   }
-  const type = loadRequestType();
   const message = type.decode(body);
   return type.toObject(message, TO_OBJECT_OPTIONS) as OtlpTraceRequest;
 }
