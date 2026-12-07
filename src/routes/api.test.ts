@@ -531,6 +531,7 @@ describe("POST /api/mask with conversation_id", () => {
     masked: string;
     context: Record<string, string>;
     counters: Record<string, number>;
+    entities: { type: string; placeholder: string }[];
   };
 
   async function mask(body: Record<string, unknown>): Promise<MaskBody> {
@@ -567,6 +568,73 @@ describe("POST /api/mask with conversation_id", () => {
     expect(second.context["[[PERSON_1]]"]).toBe("John");
     expect(second.context["[[PERSON_2]]"]).toBe("Jane");
     expect(second.counters.PERSON).toBe(2);
+    // The counter didn't move, but the placeholder still replaced text
+    expect(second.entities).toEqual([{ type: "PERSON", placeholder: "[[PERSON_1]]" }]);
+  });
+
+  test("lists a reused placeholder in entities", async () => {
+    mockDetectPII.mockResolvedValueOnce([
+      { entity_type: "EMAIL_ADDRESS", start: 8, end: 24, score: 0.9 },
+    ]);
+    const first = await mask({ text: "Contact john@example.com", conversation_id: "conv-1" });
+    expect(first.entities).toEqual([{ type: "EMAIL_ADDRESS", placeholder: "[[EMAIL_ADDRESS_1]]" }]);
+
+    // Same value again: the counter stays at 1, but the placeholder replaced
+    // text in this request too
+    mockDetectPII.mockResolvedValueOnce([
+      { entity_type: "EMAIL_ADDRESS", start: 8, end: 24, score: 0.9 },
+    ]);
+    const second = await mask({ text: "Contact john@example.com", conversation_id: "conv-1" });
+    expect(second.masked).toBe("Contact [[EMAIL_ADDRESS_1]]");
+    expect(second.counters.EMAIL_ADDRESS).toBe(1);
+    expect(second.entities).toEqual([
+      { type: "EMAIL_ADDRESS", placeholder: "[[EMAIL_ADDRESS_1]]" },
+    ]);
+  });
+
+  test("orders entities by type and number, not by position in the text", async () => {
+    mockDetectPII.mockResolvedValueOnce([
+      { entity_type: "PERSON", start: 0, end: 4, score: 0.9 },
+      { entity_type: "PERSON", start: 9, end: 13, score: 0.9 },
+    ]);
+    await mask({ text: "John and Jane", conversation_id: "conv-1" });
+
+    // Jane (PERSON_2) comes first in the text, John (PERSON_1) second
+    mockDetectPII.mockResolvedValueOnce([
+      { entity_type: "PERSON", start: 0, end: 4, score: 0.9 },
+      { entity_type: "PERSON", start: 9, end: 13, score: 0.9 },
+    ]);
+    const second = await mask({ text: "Jane and John", conversation_id: "conv-1" });
+    expect(second.masked).toBe("[[PERSON_2]] and [[PERSON_1]]");
+    expect(second.entities).toEqual([
+      { type: "PERSON", placeholder: "[[PERSON_1]]" },
+      { type: "PERSON", placeholder: "[[PERSON_2]]" },
+    ]);
+  });
+
+  test("lists a placeholder once when its value repeats in the text", async () => {
+    mockDetectPII.mockResolvedValueOnce([
+      { entity_type: "PERSON", start: 0, end: 4, score: 0.9 },
+      { entity_type: "PERSON", start: 9, end: 13, score: 0.9 },
+    ]);
+    const first = await mask({ text: "John and John", conversation_id: "conv-1" });
+    expect(first.masked).toBe("[[PERSON_1]] and [[PERSON_1]]");
+    expect(first.entities).toEqual([{ type: "PERSON", placeholder: "[[PERSON_1]]" }]);
+  });
+
+  test("lists a reused secret placeholder in entities", async () => {
+    const text = "Connection: postgres://admin:S3cretPass@db.example.com:5432/appdb";
+    mockDetectPII.mockResolvedValueOnce([]);
+    const first = await mask({ text, conversation_id: "conv-1" });
+    expect(first.masked).toContain("[[CONNECTION_STRING_1]]");
+
+    mockDetectPII.mockResolvedValueOnce([]);
+    const second = await mask({ text, conversation_id: "conv-1" });
+    expect(second.masked).toContain("[[CONNECTION_STRING_1]]");
+    expect(second.counters.CONNECTION_STRING).toBe(1);
+    expect(second.entities).toEqual([
+      { type: "CONNECTION_STRING", placeholder: "[[CONNECTION_STRING_1]]" },
+    ]);
   });
 
   test("continues numbering for new values within a conversation", async () => {

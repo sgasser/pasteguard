@@ -38,4 +38,29 @@ describe("maskSpans", () => {
       nestedPartIndex: 0,
     });
   });
+
+  test("reports used placeholders, listing a reused one once", () => {
+    const text = "foo bar foo";
+    const spans: TextSpan[] = [{ text, path: "text", messageIndex: 0, partIndex: 0 }];
+    const items: Span[][] = [
+      [
+        { start: 0, end: 3 },
+        { start: 8, end: 11 },
+      ],
+    ];
+    const result = maskSpans(
+      spans,
+      items,
+      () => "WORD",
+      (type, context) => {
+        context.counters[type] = (context.counters[type] ?? 0) + 1;
+        return `[[${type}_${context.counters[type]}]]`;
+      },
+      resolveOverlaps,
+      createPlaceholderContext(),
+    );
+
+    expect(result.maskedSpans[0]?.maskedText).toBe("[[WORD_1]] bar [[WORD_1]]");
+    expect(result.usedPlaceholders).toEqual(new Set(["[[WORD_1]]"]));
+  });
 });

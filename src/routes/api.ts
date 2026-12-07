@@ -50,22 +50,23 @@ interface MaskResponse {
 }
 
 /**
- * Extracts entities from context by comparing counters before/after masking
+ * Extracts the entities that replaced text in the current request.
+ *
+ * `usedPlaceholders` holds every placeholder that replaced text during
+ * masking: newly created ones and ones reused from an earlier request in the
+ * same conversation (a reused placeholder doesn't raise its counter, so
+ * counters alone can't list it). Iterating the counters in insertion order
+ * and then by number keeps the entity order stable: by type, then number.
  */
-function extractEntities(
-  countersBefore: Record<string, number>,
-  context: PlaceholderContext,
-): MaskEntity[] {
+function extractEntities(context: PlaceholderContext, usedPlaceholders: Set<string>): MaskEntity[] {
   const entities: MaskEntity[] = [];
 
-  for (const [type, count] of Object.entries(context.counters)) {
-    const startCount = countersBefore[type] || 0;
-    // Add entities for each new placeholder created
-    for (let i = startCount + 1; i <= count; i++) {
+  for (const [type] of Object.entries(context.counters)) {
+    for (let i = 1; i <= context.counters[type]; i++) {
       // Build placeholder directly using known format (same for PII and secrets)
       const placeholder = `[[${type}_${i}]]`;
 
-      if (context.mapping[placeholder]) {
+      if (usedPlaceholders.has(placeholder)) {
         entities.push({ type, placeholder });
       }
     }
@@ -132,6 +133,16 @@ async function maskHandler(c: Context, getDetector: DetectorProvider) {
 
   let maskedText = request.text;
   const allEntities: MaskEntity[] = [];
+  // A placeholder can be reused across the secrets and PII steps; list each once.
+  const listedPlaceholders = new Set<string>();
+  const addEntities = (entities: MaskEntity[]) => {
+    for (const entity of entities) {
+      if (!listedPlaceholders.has(entity.placeholder)) {
+        listedPlaceholders.add(entity.placeholder);
+        allEntities.push(entity);
+      }
+    }
+  };
   const piiEntityTypes: string[] = [];
   const secretTypes: string[] = [];
   let scanTimeMs = 0;
@@ -152,11 +163,9 @@ async function maskHandler(c: Context, getDetector: DetectorProvider) {
       const secretsResult = detectSecrets(maskedText, secretsConfig);
 
       if (secretsResult.locations && secretsResult.locations.length > 0) {
-        // Capture counters before masking to track new entities
-        const countersBefore = { ...context.counters };
         const secretsMaskResult = maskSecrets(maskedText, secretsResult.locations, context);
         maskedText = secretsMaskResult.masked;
-        allEntities.push(...extractEntities(countersBefore, secretsMaskResult.context));
+        addEntities(extractEntities(secretsMaskResult.context, secretsMaskResult.usedPlaceholders));
 
         // Collect unique secret types for logging
         for (const match of secretsResult.matches) {
@@ -220,11 +229,9 @@ async function maskHandler(c: Context, getDetector: DetectorProvider) {
         findDenylistedEntities(maskedText, config.masking.denylist, Object.keys(context.mapping)),
       );
 
-      // Capture counters before masking to track new entities
-      const countersBefore = { ...context.counters };
       const piiResult = maskPII(maskedText, entitiesToMask, context);
       maskedText = piiResult.masked;
-      allEntities.push(...extractEntities(countersBefore, piiResult.context));
+      addEntities(extractEntities(piiResult.context, piiResult.usedPlaceholders));
 
       // Collect unique entity types for logging
       for (const entity of entitiesToMask) {

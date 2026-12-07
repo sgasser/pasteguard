@@ -66,7 +66,7 @@ X-PasteGuard-Source: browser-extension
 | `masked` | Text with PII/secrets replaced by placeholders |
 | `context` | Mapping of placeholder to original value (for client-side unmasking) |
 | `counters` | Final counter values per entity type |
-| `entities` | List of detected entities with their placeholders |
+| `entities` | Placeholders that replaced text in this request, each once — including ones reused from an earlier request in the same conversation — ordered by type, then number |
 
 ## Detection Options
 
@@ -215,6 +215,7 @@ Notes:
 - The feature is disabled by default because it retains PII mappings in memory; set `conversation_persistence.enabled: true` to use it. While disabled, `conversation_id` is ignored and masking stays fully stateless.
 - `startFrom` still works alongside `conversation_id`: it can raise a counter to continue numbering, but it never lowers one below a value the conversation has already assigned.
 - The `context` field in the response accumulates the mapping for the whole conversation, so it stays suitable for client-side unmasking.
+- The `entities` field lists the placeholders that replaced text in the current request, including ones reused from an earlier request (a reused placeholder doesn't raise its counter).
 
 ## Client-Side Unmasking
 
