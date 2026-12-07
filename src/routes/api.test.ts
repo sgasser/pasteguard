@@ -256,6 +256,27 @@ describe("POST /api/mask", () => {
     expect(body.counters.EMAIL_ADDRESS).toBe(6);
   });
 
+  test("a large startFrom does not slow down the request", async () => {
+    mockDetectPII.mockResolvedValueOnce([]);
+
+    // Regression test: extractEntities used to walk every number from 1 up to
+    // each counter, so a large startFrom blocked the server for the whole
+    // counter range even when nothing was masked.
+    const start = Date.now();
+    const res = await app.request("/api/mask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "Hello", startFrom: { PERSON: 100_000_000 } }),
+    });
+    const elapsedMs = Date.now() - start;
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { masked: string; entities: unknown[] };
+    expect(body.masked).toBe("Hello");
+    expect(body.entities).toEqual([]);
+    expect(elapsedMs).toBeLessThan(1000);
+  });
+
   test("respects detect parameter for PII only", async () => {
     mockDetectPII.mockResolvedValueOnce([]);
 

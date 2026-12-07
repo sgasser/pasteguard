@@ -8,7 +8,9 @@
  *
  * State is in-memory only: it is lost when the process restarts. Idle
  * conversations are evicted after `ttlMs` and the least recently used
- * conversation is evicted once `maxConversations` is exceeded.
+ * conversation is evicted once `maxConversations` is exceeded. Expiry is
+ * checked lazily in `get`, so an expired conversation stays in memory until
+ * the next request that carries a conversation ID.
  */
 
 import { getConfig } from "../config";

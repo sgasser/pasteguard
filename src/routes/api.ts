@@ -11,6 +11,7 @@ import { getConfig, type SecretsDetectionConfig } from "../config";
 import { logRequest, normalizeRequestSource } from "../logging/logger";
 import { createPlaceholderContext, type PlaceholderContext } from "../masking/context";
 import { getConversationStore } from "../masking/conversation-store";
+import { PLACEHOLDER_DELIMITERS } from "../masking/placeholders";
 import {
   filterAllowlistedEntities,
   findDenylistedEntities,
@@ -55,24 +56,38 @@ interface MaskResponse {
  * `usedPlaceholders` holds every placeholder that replaced text during
  * masking: newly created ones and ones reused from an earlier request in the
  * same conversation (a reused placeholder doesn't raise its counter, so
- * counters alone can't list it). Iterating the counters in insertion order
- * and then by number keeps the entity order stable: by type, then number.
+ * counters alone can't list it). Building the list from `usedPlaceholders`
+ * directly — instead of walking every number up to each counter — keeps a
+ * large `startFrom` from turning this into a per-request scan of the counter
+ * range. Types are ordered by their first appearance in the counters, then
+ * by number.
  */
 function extractEntities(context: PlaceholderContext, usedPlaceholders: Set<string>): MaskEntity[] {
-  const entities: MaskEntity[] = [];
-
-  for (const [type] of Object.entries(context.counters)) {
-    for (let i = 1; i <= context.counters[type]; i++) {
-      // Build placeholder directly using known format (same for PII and secrets)
-      const placeholder = `[[${type}_${i}]]`;
-
-      if (usedPlaceholders.has(placeholder)) {
-        entities.push({ type, placeholder });
-      }
-    }
+  const typeOrder = new Map<string, number>();
+  for (const type of Object.keys(context.counters)) {
+    typeOrder.set(type, typeOrder.size);
   }
 
-  return entities;
+  const entities: { type: string; placeholder: string; order: number; number: number }[] = [];
+  for (const placeholder of usedPlaceholders) {
+    // Placeholder format is [[TYPE_N]] and TYPE may contain underscores
+    // (e.g. [[EMAIL_ADDRESS_1]], [[API_KEY_SK_2]]), so split at the last one.
+    const inner = placeholder.slice(
+      PLACEHOLDER_DELIMITERS.start.length,
+      -PLACEHOLDER_DELIMITERS.end.length,
+    );
+    const separator = inner.lastIndexOf("_");
+    const type = inner.slice(0, separator);
+    entities.push({
+      type,
+      placeholder,
+      order: typeOrder.get(type) ?? Number.MAX_SAFE_INTEGER,
+      number: Number(inner.slice(separator + 1)),
+    });
+  }
+
+  entities.sort((a, b) => a.order - b.order || a.number - b.number);
+  return entities.map(({ type, placeholder }) => ({ type, placeholder }));
 }
 
 /**
