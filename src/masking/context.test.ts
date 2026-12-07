@@ -185,6 +185,51 @@ describe("replaceWithPlaceholders", () => {
 
     expect(result).toBe("[[A_1]][[B_1]]");
   });
+
+  test("tracks used placeholders, listing a reused one once", () => {
+    const ctx = createPlaceholderContext();
+    const used = new Set<string>();
+    const items: TestItem[] = [
+      { start: 0, end: 3, type: "WORD" },
+      { start: 8, end: 11, type: "WORD" },
+    ];
+
+    const result = replaceWithPlaceholders(
+      "foo bar foo",
+      items,
+      ctx,
+      (item) => item.type,
+      (type, ctx) => incrementAndGenerate(type, ctx, testPlaceholder),
+      simpleResolveConflicts,
+      used,
+    );
+
+    expect(result).toBe("[[WORD_1]] bar [[WORD_1]]");
+    expect(used).toEqual(new Set(["[[WORD_1]]"]));
+  });
+
+  test("tracks placeholders reused from an existing context", () => {
+    const ctx = createPlaceholderContext();
+    ctx.mapping["[[WORD_1]]"] = "foo";
+    ctx.reverseMapping.foo = "[[WORD_1]]";
+    ctx.counters.WORD = 1;
+
+    const used = new Set<string>();
+    const result = replaceWithPlaceholders(
+      "foo bar",
+      [{ start: 0, end: 3, type: "WORD" }],
+      ctx,
+      (item) => item.type,
+      (type, ctx) => incrementAndGenerate(type, ctx, testPlaceholder),
+      simpleResolveConflicts,
+      used,
+    );
+
+    expect(result).toBe("[[WORD_1]] bar");
+    // The counter didn't move, but the placeholder still replaced text
+    expect(ctx.counters.WORD).toBe(1);
+    expect(used).toEqual(new Set(["[[WORD_1]]"]));
+  });
 });
 
 describe("restorePlaceholders", () => {

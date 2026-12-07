@@ -38,6 +38,7 @@ X-PasteGuard-Source: browser-extension
 |-----------|------|----------|-------------|
 | `text` | string | Yes | Text to scan and mask |
 | `startFrom` | object | No | Counter values to continue numbering from previous calls |
+| `conversation_id` | string | No | Conversation identifier. When set, placeholder mapping and counters are kept on the server across requests that reuse the same ID. Use an unguessable value (e.g. a UUID) — the ID is the only access control to the stored mapping |
 | `detect` | array | No | What to detect: `["pii"]`, `["secrets"]`, or `["pii", "secrets"]` (default: both) |
 
 ## Response
@@ -65,7 +66,7 @@ X-PasteGuard-Source: browser-extension
 | `masked` | Text with PII/secrets replaced by placeholders |
 | `context` | Mapping of placeholder to original value (for client-side unmasking) |
 | `counters` | Final counter values per entity type |
-| `entities` | List of detected entities with their placeholders |
+| `entities` | Placeholders that replaced text in this request, each once — including ones reused from an earlier request in the same conversation — ordered by type, then number |
 
 ## Detection Options
 
@@ -102,6 +103,8 @@ curl -X POST http://localhost:3000/api/mask \
 </CodeGroup>
 
 ## Multi-Turn Support
+
+### Client-Side Continuation (startFrom)
 
 For conversations spanning multiple requests, use the `counters` from the response as `startFrom` in the next request to maintain consistent numbering:
 
@@ -145,6 +148,74 @@ Response:
   ...
 }
 ```
+
+With `startFrom` alone, numbering continues, but a value that reappears later still receives a new placeholder (the server does not know which placeholder it got before). If you need the same value to keep the same placeholder across requests, use a conversation ID instead.
+
+### Server-Side Conversation State (conversation_id)
+
+> [!NOTE]
+> Disabled by default. Set `conversation_persistence.enabled: true` to use it (see [Mask Mode](/concepts/mask-mode)).
+
+Pass a `conversation_id` and PasteGuard keeps the placeholder mapping and counters for that conversation on the server. Values seen earlier in the conversation keep their placeholder, and numbering continues automatically — no `startFrom` round-tripping needed.
+
+> [!WARNING]
+> `/api/mask` has no authentication: the `conversation_id` is the **only access control** to the stored state, and every response returns the whole conversation's mapping in plaintext (`context`). Anyone who can reach the server and knows or guesses the ID can read every value masked in that conversation. Use a random, high-entropy ID (e.g. a UUIDv4) and treat it like a secret.
+
+**First request:**
+
+```bash
+curl -X POST http://localhost:3000/api/mask \
+  -H "Content-Type: application/json" \
+  -d '{
+    "text": "Contact john@example.com",
+    "conversation_id": "c4a1f2e8-7b3d-4f6a-9e2c-1d8b5a0e3f72"
+  }'
+```
+
+Response:
+
+```json
+{
+  "masked": "Contact [[EMAIL_ADDRESS_1]]",
+  "context": { "[[EMAIL_ADDRESS_1]]": "john@example.com" },
+  "counters": { "EMAIL_ADDRESS": 1 },
+  ...
+}
+```
+
+**Second request (same conversation):**
+
+```bash
+curl -X POST http://localhost:3000/api/mask \
+  -H "Content-Type: application/json" \
+  -d '{
+    "text": "Also reach out to jane@example.com and john@example.com",
+    "conversation_id": "c4a1f2e8-7b3d-4f6a-9e2c-1d8b5a0e3f72"
+  }'
+```
+
+Response:
+
+```json
+{
+  "masked": "Also reach out to [[EMAIL_ADDRESS_2]] and [[EMAIL_ADDRESS_1]]",
+  "context": {
+    "[[EMAIL_ADDRESS_1]]": "john@example.com",
+    "[[EMAIL_ADDRESS_2]]": "jane@example.com"
+  },
+  "counters": { "EMAIL_ADDRESS": 2 },
+  ...
+}
+```
+
+Notes:
+
+- Conversation state is kept in memory per PasteGuard instance and is lost when the process restarts.
+- Idle conversations are forgotten after 24 hours (`conversation_persistence.ttl_hours`), and at most 10,000 conversations are tracked (least recently used first, `conversation_persistence.max_conversations`). Expiry is checked lazily: expired conversations are evicted on the next request that carries a `conversation_id`, so an expired mapping can stay in memory until then.
+- The feature is disabled by default because it retains PII mappings in memory; set `conversation_persistence.enabled: true` to use it. While disabled, `conversation_id` is ignored and masking stays fully stateless.
+- `startFrom` still works alongside `conversation_id`: it can raise a counter to continue numbering, but it never lowers one below a value the conversation has already assigned.
+- The `context` field in the response accumulates the mapping for the whole conversation, so it stays suitable for client-side unmasking.
+- The `entities` field lists the placeholders that replaced text in the current request, including ones reused from an earlier request (a reused placeholder doesn't raise its counter).
 
 ## Client-Side Unmasking
 

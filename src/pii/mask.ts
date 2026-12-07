@@ -13,6 +13,11 @@ export { createMaskingContext, type PlaceholderContext } from "../masking/servic
 export interface MaskResult {
   masked: string;
   context: PlaceholderContext;
+  /**
+   * Placeholders that replaced text in this operation, each once: newly
+   * created ones and ones reused from an existing context.
+   */
+  usedPlaceholders: Set<string>;
 }
 
 function generatePlaceholder(entityType: string, context: PlaceholderContext): string {
@@ -41,6 +46,7 @@ export function mask(
   return {
     masked: result.maskedSpans[0]?.maskedText ?? text,
     context: result.context,
+    usedPlaceholders: result.usedPlaceholders,
   };
 }
 

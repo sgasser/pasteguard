@@ -10,6 +10,8 @@ import { z } from "zod";
 import { getConfig, type SecretsDetectionConfig } from "../config";
 import { logRequest, normalizeRequestSource } from "../logging/logger";
 import { createPlaceholderContext, type PlaceholderContext } from "../masking/context";
+import { getConversationStore } from "../masking/conversation-store";
+import { PLACEHOLDER_DELIMITERS } from "../masking/placeholders";
 import {
   filterAllowlistedEntities,
   findDenylistedEntities,
@@ -27,6 +29,9 @@ const MaskRequestSchema = z.object({
   // Reject blank text without trimming it: clients align `masked` against the original input.
   text: z.string().refine((text) => text.trim().length > 0, "text is required"),
   startFrom: z.record(z.string(), z.number()).optional(),
+  // Optional server-side conversation state: placeholder mapping and counters
+  // persist across requests that reuse the same ID (see masking/conversation-store.ts).
+  conversation_id: z.string().min(1).max(256).optional(),
   detect: z.array(z.enum(["pii", "secrets"])).optional(),
 });
 
@@ -46,28 +51,43 @@ interface MaskResponse {
 }
 
 /**
- * Extracts entities from context by comparing counters before/after masking
+ * Extracts the entities that replaced text in the current request.
+ *
+ * `usedPlaceholders` holds every placeholder that replaced text during
+ * masking: newly created ones and ones reused from an earlier request in the
+ * same conversation (a reused placeholder doesn't raise its counter, so
+ * counters alone can't list it). Building the list from `usedPlaceholders`
+ * directly — instead of walking every number up to each counter — keeps a
+ * large `startFrom` from turning this into a per-request scan of the counter
+ * range. Types are ordered by their first appearance in the counters, then
+ * by number.
  */
-function extractEntities(
-  countersBefore: Record<string, number>,
-  context: PlaceholderContext,
-): MaskEntity[] {
-  const entities: MaskEntity[] = [];
-
-  for (const [type, count] of Object.entries(context.counters)) {
-    const startCount = countersBefore[type] || 0;
-    // Add entities for each new placeholder created
-    for (let i = startCount + 1; i <= count; i++) {
-      // Build placeholder directly using known format (same for PII and secrets)
-      const placeholder = `[[${type}_${i}]]`;
-
-      if (context.mapping[placeholder]) {
-        entities.push({ type, placeholder });
-      }
-    }
+function extractEntities(context: PlaceholderContext, usedPlaceholders: Set<string>): MaskEntity[] {
+  const typeOrder = new Map<string, number>();
+  for (const type of Object.keys(context.counters)) {
+    typeOrder.set(type, typeOrder.size);
   }
 
-  return entities;
+  const entities: { type: string; placeholder: string; order: number; number: number }[] = [];
+  for (const placeholder of usedPlaceholders) {
+    // Placeholder format is [[TYPE_N]] and TYPE may contain underscores
+    // (e.g. [[EMAIL_ADDRESS_1]], [[API_KEY_SK_2]]), so split at the last one.
+    const inner = placeholder.slice(
+      PLACEHOLDER_DELIMITERS.start.length,
+      -PLACEHOLDER_DELIMITERS.end.length,
+    );
+    const separator = inner.lastIndexOf("_");
+    const type = inner.slice(0, separator);
+    entities.push({
+      type,
+      placeholder,
+      order: typeOrder.get(type) ?? Number.MAX_SAFE_INTEGER,
+      number: Number(inner.slice(separator + 1)),
+    });
+  }
+
+  entities.sort((a, b) => a.order - b.order || a.number - b.number);
+  return entities.map(({ type, placeholder }) => ({ type, placeholder }));
 }
 
 /**
@@ -109,15 +129,35 @@ async function maskHandler(c: Context, getDetector: DetectorProvider) {
   const detectSecretsFlag = detectTypes.includes("secrets");
 
   // Initialize context with optional startFrom counters
-  const context = createPlaceholderContext();
+  let context = createPlaceholderContext();
+  if (request.conversation_id && config.conversation_persistence.enabled) {
+    // Reuse the conversation's existing context so values keep their
+    // placeholder across requests. Masking mutates the context in place, so
+    // the store (which owns the object) picks up the new state automatically.
+    // When conversation persistence is disabled, conversation_id is ignored.
+    context = getConversationStore().get(request.conversation_id);
+  }
   if (request.startFrom) {
     for (const [type, count] of Object.entries(request.startFrom)) {
-      context.counters[type] = count;
+      // Only raise counters, never lower them: an existing conversation has
+      // already assigned lower-numbered placeholders that must stay valid,
+      // so a lower startFrom value is ignored.
+      context.counters[type] = Math.max(context.counters[type] ?? 0, count);
     }
   }
 
   let maskedText = request.text;
   const allEntities: MaskEntity[] = [];
+  // A placeholder can be reused across the secrets and PII steps; list each once.
+  const listedPlaceholders = new Set<string>();
+  const addEntities = (entities: MaskEntity[]) => {
+    for (const entity of entities) {
+      if (!listedPlaceholders.has(entity.placeholder)) {
+        listedPlaceholders.add(entity.placeholder);
+        allEntities.push(entity);
+      }
+    }
+  };
   const piiEntityTypes: string[] = [];
   const secretTypes: string[] = [];
   let scanTimeMs = 0;
@@ -138,11 +178,9 @@ async function maskHandler(c: Context, getDetector: DetectorProvider) {
       const secretsResult = detectSecrets(maskedText, secretsConfig);
 
       if (secretsResult.locations && secretsResult.locations.length > 0) {
-        // Capture counters before masking to track new entities
-        const countersBefore = { ...context.counters };
         const secretsMaskResult = maskSecrets(maskedText, secretsResult.locations, context);
         maskedText = secretsMaskResult.masked;
-        allEntities.push(...extractEntities(countersBefore, secretsMaskResult.context));
+        addEntities(extractEntities(secretsMaskResult.context, secretsMaskResult.usedPlaceholders));
 
         // Collect unique secret types for logging
         for (const match of secretsResult.matches) {
@@ -206,11 +244,9 @@ async function maskHandler(c: Context, getDetector: DetectorProvider) {
         findDenylistedEntities(maskedText, config.masking.denylist, Object.keys(context.mapping)),
       );
 
-      // Capture counters before masking to track new entities
-      const countersBefore = { ...context.counters };
       const piiResult = maskPII(maskedText, entitiesToMask, context);
       maskedText = piiResult.masked;
-      allEntities.push(...extractEntities(countersBefore, piiResult.context));
+      addEntities(extractEntities(piiResult.context, piiResult.usedPlaceholders));
 
       // Collect unique entity types for logging
       for (const entity of entitiesToMask) {

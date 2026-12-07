@@ -52,6 +52,10 @@ export function replaceWithPlaceholders<T extends Span>(
   getType: (item: T) => string,
   generatePlaceholder: (type: string, context: PlaceholderContext) => string,
   resolveConflicts: (items: T[]) => T[],
+  // Optional out-parameter: collects every placeholder that replaced text in
+  // this call, including ones reused from an existing context (a reused
+  // placeholder doesn't raise its counter, so counters alone can't list it).
+  usedPlaceholders?: Set<string>,
 ): string {
   if (items.length === 0) {
     return text;
@@ -78,6 +82,7 @@ export function replaceWithPlaceholders<T extends Span>(
     }
 
     itemPlaceholders.set(item, placeholder);
+    usedPlaceholders?.add(placeholder);
   }
 
   // Second pass: sort by start position descending for replacement

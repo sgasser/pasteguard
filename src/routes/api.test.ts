@@ -1,6 +1,7 @@
-import { describe, expect, mock, test } from "bun:test";
+import { beforeEach, describe, expect, mock, test } from "bun:test";
 import { Hono } from "hono";
 import { getLogger, Logger, normalizeRequestSource } from "../logging/logger";
+import { getConversationStore } from "../masking/conversation-store";
 import type { PIIEntity } from "../pii/detect";
 
 const mockDetectPII = mock<(text: string) => Promise<PIIEntity[]>>(() => Promise.resolve([]));
@@ -253,6 +254,27 @@ describe("POST /api/mask", () => {
     };
     expect(body.masked).toBe("[[EMAIL_ADDRESS_6]]");
     expect(body.counters.EMAIL_ADDRESS).toBe(6);
+  });
+
+  test("a large startFrom does not slow down the request", async () => {
+    mockDetectPII.mockResolvedValueOnce([]);
+
+    // Regression test: extractEntities used to walk every number from 1 up to
+    // each counter, so a large startFrom blocked the server for the whole
+    // counter range even when nothing was masked.
+    const start = Date.now();
+    const res = await app.request("/api/mask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "Hello", startFrom: { PERSON: 100_000_000 } }),
+    });
+    const elapsedMs = Date.now() - start;
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { masked: string; entities: unknown[] };
+    expect(body.masked).toBe("Hello");
+    expect(body.entities).toEqual([]);
+    expect(elapsedMs).toBeLessThan(1000);
   });
 
   test("respects detect parameter for PII only", async () => {
@@ -522,5 +544,250 @@ describe("POST /api/mask", () => {
     expect(body.masked).toContain("john@example.com");
     expect(body.masked).toContain("-----BEGIN RSA PRIVATE KEY-----");
     expect(body.entities).toHaveLength(0);
+  });
+});
+
+describe("POST /api/mask with conversation_id", () => {
+  type MaskBody = {
+    masked: string;
+    context: Record<string, string>;
+    counters: Record<string, number>;
+    entities: { type: string; placeholder: string }[];
+  };
+
+  async function mask(body: Record<string, unknown>): Promise<MaskBody> {
+    const res = await app.request("/api/mask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    expect(res.status).toBe(200);
+    return (await res.json()) as MaskBody;
+  }
+
+  beforeEach(() => {
+    getConversationStore().clear();
+    // Conversation persistence is disabled by default; enable it for these tests.
+    testConfig.conversation_persistence = {
+      ...testConfig.conversation_persistence,
+      enabled: true,
+    };
+  });
+
+  test("reuses placeholders for values seen earlier in the conversation", async () => {
+    mockDetectPII.mockResolvedValueOnce([
+      { entity_type: "PERSON", start: 0, end: 4, score: 0.9 },
+      { entity_type: "PERSON", start: 9, end: 13, score: 0.9 },
+    ]);
+    const first = await mask({ text: "John and Jane", conversation_id: "conv-1" });
+    expect(first.masked).toBe("[[PERSON_1]] and [[PERSON_2]]");
+
+    mockDetectPII.mockResolvedValueOnce([{ entity_type: "PERSON", start: 9, end: 13, score: 0.9 }]);
+    const second = await mask({ text: "where is John?", conversation_id: "conv-1" });
+    expect(second.masked).toBe("where is [[PERSON_1]]?");
+    // The context accumulates across the conversation
+    expect(second.context["[[PERSON_1]]"]).toBe("John");
+    expect(second.context["[[PERSON_2]]"]).toBe("Jane");
+    expect(second.counters.PERSON).toBe(2);
+    // The counter didn't move, but the placeholder still replaced text
+    expect(second.entities).toEqual([{ type: "PERSON", placeholder: "[[PERSON_1]]" }]);
+  });
+
+  test("lists a reused placeholder in entities", async () => {
+    mockDetectPII.mockResolvedValueOnce([
+      { entity_type: "EMAIL_ADDRESS", start: 8, end: 24, score: 0.9 },
+    ]);
+    const first = await mask({ text: "Contact john@example.com", conversation_id: "conv-1" });
+    expect(first.entities).toEqual([{ type: "EMAIL_ADDRESS", placeholder: "[[EMAIL_ADDRESS_1]]" }]);
+
+    // Same value again: the counter stays at 1, but the placeholder replaced
+    // text in this request too
+    mockDetectPII.mockResolvedValueOnce([
+      { entity_type: "EMAIL_ADDRESS", start: 8, end: 24, score: 0.9 },
+    ]);
+    const second = await mask({ text: "Contact john@example.com", conversation_id: "conv-1" });
+    expect(second.masked).toBe("Contact [[EMAIL_ADDRESS_1]]");
+    expect(second.counters.EMAIL_ADDRESS).toBe(1);
+    expect(second.entities).toEqual([
+      { type: "EMAIL_ADDRESS", placeholder: "[[EMAIL_ADDRESS_1]]" },
+    ]);
+  });
+
+  test("orders entities by type and number, not by position in the text", async () => {
+    mockDetectPII.mockResolvedValueOnce([
+      { entity_type: "PERSON", start: 0, end: 4, score: 0.9 },
+      { entity_type: "PERSON", start: 9, end: 13, score: 0.9 },
+    ]);
+    await mask({ text: "John and Jane", conversation_id: "conv-1" });
+
+    // Jane (PERSON_2) comes first in the text, John (PERSON_1) second
+    mockDetectPII.mockResolvedValueOnce([
+      { entity_type: "PERSON", start: 0, end: 4, score: 0.9 },
+      { entity_type: "PERSON", start: 9, end: 13, score: 0.9 },
+    ]);
+    const second = await mask({ text: "Jane and John", conversation_id: "conv-1" });
+    expect(second.masked).toBe("[[PERSON_2]] and [[PERSON_1]]");
+    expect(second.entities).toEqual([
+      { type: "PERSON", placeholder: "[[PERSON_1]]" },
+      { type: "PERSON", placeholder: "[[PERSON_2]]" },
+    ]);
+  });
+
+  test("lists a placeholder once when its value repeats in the text", async () => {
+    mockDetectPII.mockResolvedValueOnce([
+      { entity_type: "PERSON", start: 0, end: 4, score: 0.9 },
+      { entity_type: "PERSON", start: 9, end: 13, score: 0.9 },
+    ]);
+    const first = await mask({ text: "John and John", conversation_id: "conv-1" });
+    expect(first.masked).toBe("[[PERSON_1]] and [[PERSON_1]]");
+    expect(first.entities).toEqual([{ type: "PERSON", placeholder: "[[PERSON_1]]" }]);
+  });
+
+  test("lists a reused secret placeholder in entities", async () => {
+    const text = "Connection: postgres://admin:S3cretPass@db.example.com:5432/appdb";
+    mockDetectPII.mockResolvedValueOnce([]);
+    const first = await mask({ text, conversation_id: "conv-1" });
+    expect(first.masked).toContain("[[CONNECTION_STRING_1]]");
+
+    mockDetectPII.mockResolvedValueOnce([]);
+    const second = await mask({ text, conversation_id: "conv-1" });
+    expect(second.masked).toContain("[[CONNECTION_STRING_1]]");
+    expect(second.counters.CONNECTION_STRING).toBe(1);
+    expect(second.entities).toEqual([
+      { type: "CONNECTION_STRING", placeholder: "[[CONNECTION_STRING_1]]" },
+    ]);
+  });
+
+  test("continues numbering for new values within a conversation", async () => {
+    mockDetectPII.mockResolvedValueOnce([
+      { entity_type: "PERSON", start: 0, end: 4, score: 0.9 },
+      { entity_type: "PERSON", start: 9, end: 13, score: 0.9 },
+    ]);
+    await mask({ text: "John and Jane", conversation_id: "conv-1" });
+
+    mockDetectPII.mockResolvedValueOnce([{ entity_type: "PERSON", start: 4, end: 8, score: 0.9 }]);
+    const second = await mask({ text: "and Mary?", conversation_id: "conv-1" });
+    expect(second.masked).toBe("and [[PERSON_3]]?");
+    expect(second.context["[[PERSON_3]]"]).toBe("Mary");
+  });
+
+  test("keeps conversations isolated by conversation_id", async () => {
+    mockDetectPII.mockResolvedValueOnce([
+      { entity_type: "PERSON", start: 0, end: 4, score: 0.9 },
+      { entity_type: "PERSON", start: 9, end: 13, score: 0.9 },
+    ]);
+    await mask({ text: "John and Jane", conversation_id: "conv-1" });
+
+    mockDetectPII.mockResolvedValueOnce([{ entity_type: "PERSON", start: 0, end: 4, score: 0.9 }]);
+    const other = await mask({ text: "John", conversation_id: "conv-2" });
+    expect(other.masked).toBe("[[PERSON_1]]");
+    // conv-2 has its own fresh mapping: no knowledge of conv-1's Jane
+    expect(other.context["[[PERSON_2]]"]).toBeUndefined();
+    expect(Object.keys(other.context)).toHaveLength(1);
+  });
+
+  test("requests without conversation_id do not share conversation state", async () => {
+    mockDetectPII.mockResolvedValueOnce([
+      { entity_type: "PERSON", start: 0, end: 4, score: 0.9 },
+      { entity_type: "PERSON", start: 9, end: 13, score: 0.9 },
+    ]);
+    const first = await mask({ text: "John and Jane" });
+    expect(first.masked).toBe("[[PERSON_1]] and [[PERSON_2]]");
+
+    mockDetectPII.mockResolvedValueOnce([{ entity_type: "PERSON", start: 0, end: 4, score: 0.9 }]);
+    const second = await mask({ text: "John" });
+    // Per-request behavior is unchanged: numbering restarts
+    expect(second.masked).toBe("[[PERSON_1]]");
+    expect(Object.keys(second.context)).toHaveLength(1);
+    expect(getConversationStore().size).toBe(0);
+  });
+
+  test("startFrom raises conversation counters", async () => {
+    mockDetectPII.mockResolvedValueOnce([{ entity_type: "PERSON", start: 0, end: 4, score: 0.9 }]);
+    await mask({ text: "John", conversation_id: "conv-1" });
+
+    mockDetectPII.mockResolvedValueOnce([{ entity_type: "PERSON", start: 0, end: 4, score: 0.9 }]);
+    const second = await mask({
+      text: "Jane",
+      conversation_id: "conv-1",
+      startFrom: { PERSON: 5 },
+    });
+    expect(second.masked).toBe("[[PERSON_6]]");
+    expect(second.counters.PERSON).toBe(6);
+  });
+
+  test("a lower startFrom does not renumber existing conversation placeholders", async () => {
+    mockDetectPII.mockResolvedValueOnce([{ entity_type: "PERSON", start: 0, end: 4, score: 0.9 }]);
+    await mask({ text: "John", conversation_id: "conv-1" });
+
+    mockDetectPII.mockResolvedValueOnce([{ entity_type: "PERSON", start: 0, end: 4, score: 0.9 }]);
+    const second = await mask({
+      text: "Jane",
+      conversation_id: "conv-1",
+      startFrom: { PERSON: 0 },
+    });
+    // Jane gets the next number; John keeps [[PERSON_1]]
+    expect(second.masked).toBe("[[PERSON_2]]");
+    expect(second.context["[[PERSON_1]]"]).toBe("John");
+    expect(second.context["[[PERSON_2]]"]).toBe("Jane");
+
+    // A value that was already masked keeps its placeholder and unmasks to
+    // the right value
+    mockDetectPII.mockResolvedValueOnce([{ entity_type: "PERSON", start: 0, end: 4, score: 0.9 }]);
+    const third = await mask({ text: "John", conversation_id: "conv-1" });
+    expect(third.masked).toBe("[[PERSON_1]]");
+    expect(third.context["[[PERSON_1]]"]).toBe("John");
+  });
+
+  test("conversation state persists across requests without entities", async () => {
+    mockDetectPII.mockResolvedValueOnce([{ entity_type: "PERSON", start: 0, end: 4, score: 0.9 }]);
+    await mask({ text: "John", conversation_id: "conv-1" });
+
+    mockDetectPII.mockResolvedValueOnce([]);
+    const second = await mask({ text: "hello there", conversation_id: "conv-1" });
+    expect(second.masked).toBe("hello there");
+    expect(second.context["[[PERSON_1]]"]).toBe("John");
+
+    mockDetectPII.mockResolvedValueOnce([{ entity_type: "PERSON", start: 0, end: 4, score: 0.9 }]);
+    const third = await mask({ text: "Jane", conversation_id: "conv-1" });
+    expect(third.masked).toBe("[[PERSON_2]]");
+  });
+
+  test("ignores conversation_id when conversation persistence is disabled", async () => {
+    const previous = testConfig.conversation_persistence;
+    testConfig.conversation_persistence = { ...previous, enabled: false };
+
+    try {
+      mockDetectPII.mockResolvedValueOnce([
+        { entity_type: "PERSON", start: 0, end: 4, score: 0.9 },
+      ]);
+      const first = await mask({ text: "John", conversation_id: "conv-1" });
+      expect(first.masked).toBe("[[PERSON_1]]");
+
+      mockDetectPII.mockResolvedValueOnce([
+        { entity_type: "PERSON", start: 0, end: 4, score: 0.9 },
+      ]);
+      const second = await mask({ text: "Jane", conversation_id: "conv-1" });
+      // No state is retained while disabled: numbering restarts
+      expect(second.masked).toBe("[[PERSON_1]]");
+      expect(Object.keys(second.context)).toHaveLength(1);
+    } finally {
+      testConfig.conversation_persistence = previous;
+    }
+  });
+
+  test("returns 400 for an empty conversation_id", async () => {
+    const res = await app.request("/api/mask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "John", conversation_id: "" }),
+    });
+
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as {
+      error: { type: string; details: { path: string; message: string }[] };
+    };
+    expect(body.error.type).toBe("validation_error");
+    expect(body.error.details).toEqual([{ path: "conversation_id", message: expect.any(String) }]);
   });
 });

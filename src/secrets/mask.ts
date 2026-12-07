@@ -20,6 +20,11 @@ export {
 export interface MaskResult {
   masked: string;
   context: PlaceholderContext;
+  /**
+   * Placeholders that replaced text in this operation, each once: newly
+   * created ones and ones reused from an existing context.
+   */
+  usedPlaceholders: Set<string>;
 }
 
 /**
@@ -52,6 +57,7 @@ export function maskSecrets(
   return {
     masked: result.maskedSpans[0]?.maskedText ?? text,
     context: result.context,
+    usedPlaceholders: result.usedPlaceholders,
   };
 }
 
