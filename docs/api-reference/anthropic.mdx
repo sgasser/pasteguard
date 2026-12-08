@@ -1,16 +1,19 @@
 ---
 title: Anthropic
-description: POST /anthropic/v1/messages
+description: POST /anthropic/v1/messages and /count_tokens
 ---
 
 Generate messages with automatic PII and secrets protection using the Anthropic Messages API.
 
 ```
 POST /anthropic/v1/messages
+POST /anthropic/v1/messages/count_tokens
 ```
 
 <Note>
 This endpoint supports both **mask mode** and **route mode**. Route mode requires a local LLM with Anthropic API support (e.g., Ollama). The request format follows the [Anthropic Messages API](https://platform.claude.com/docs/en/api/messages).
+
+Both endpoints receive PII detection and masking. Other Anthropic endpoints pass their request bodies through unchanged. Token counting returns `404` in route mode.
 </Note>
 
 ## Request
@@ -105,6 +108,29 @@ for await (const event of stream) {
 ```
 
 </CodeGroup>
+
+## Token Counting
+
+```bash
+curl http://localhost:3000/anthropic/v1/messages/count_tokens \
+  -H "x-api-key: $ANTHROPIC_API_KEY" \
+  -H "anthropic-version: 2023-06-01" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "claude-sonnet-4-6",
+    "messages": [
+      {"role": "user", "content": "Hello"}
+    ]
+  }'
+```
+
+PasteGuard counts the masked request, which is what the Messages endpoint sends upstream.
+
+```json
+{
+  "input_tokens": 10
+}
+```
 
 ## Response Headers
 
