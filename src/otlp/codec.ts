@@ -110,7 +110,8 @@ function isBase64(value: string): boolean {
 
 function isValidScalar(value: unknown, field: protobuf.Field): boolean {
   if (field.resolvedType instanceof protobuf.Enum) {
-    return typeof value === "number" || typeof value === "string";
+    // OTLP JSON requires integer enums; names and numeric strings are invalid.
+    return Number.isInteger(value);
   }
   if (field.type === "string") return typeof value === "string";
   // bytes is a base64 string in OTLP/JSON and the extractor doesn't scan it, so
@@ -138,7 +139,8 @@ function sanitizeMessage(node: unknown, type: protobuf.Type): void {
     if (key.includes("_")) {
       throw new Error(`OTLP/JSON field names must be lowerCamelCase (got "${key}")`);
     }
-    const field = type.fields[key];
+    // hasOwn: keys like toString or valueOf would otherwise resolve to Object.prototype.
+    const field = Object.hasOwn(type.fields, key) ? type.fields[key] : undefined;
     if (!field) {
       delete object[key];
       continue;

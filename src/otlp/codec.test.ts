@@ -115,6 +115,30 @@ describe("json codec", () => {
     }
   });
 
+  const withSpan = (span: Record<string, unknown>) =>
+    new TextEncoder().encode(
+      JSON.stringify({ resourceSpans: [{ scopeSpans: [{ spans: [span] }] }] }),
+    );
+
+  // OTLP/JSON requires integer enums (unlike proto3 JSON), so any string in an
+  // enum field is text the extractor never scans.
+  test.each([
+    ["kind", { kind: "john@example.com" }],
+    ["kind", { kind: "SPAN_KIND_CLIENT" }],
+    ["kind", { kind: "3" }],
+    ["kind", { kind: 1.5 }],
+    ["code", { status: { code: "john@example.com" } }],
+    ["code", { status: { code: "2" } }],
+  ])("rejects a non-integer enum in %s, which would be forwarded unscanned", (field, span) => {
+    expect(() => decodeTraceRequest(withSpan(span), "json")).toThrow(field);
+  });
+
+  test("accepts integer enums", () => {
+    expect(() =>
+      decodeTraceRequest(withSpan({ kind: 3, status: { code: 2, message: "ok" } }), "json"),
+    ).not.toThrow();
+  });
+
   test("rejects a wrongly typed span field", () => {
     const body = new TextEncoder().encode(
       '{"resourceSpans":[{"scopeSpans":[{"spans":[{"name":{"text":"john@example.com"}}]}]}]}',
@@ -138,6 +162,7 @@ describe("json codec", () => {
     const body = new TextEncoder().encode(
       JSON.stringify({
         extra: "john@example.com",
+        valueOf: "4111111111111111",
         resourceSpans: [
           {
             scopeSpans: [
@@ -147,7 +172,10 @@ describe("json codec", () => {
                     name: "chat",
                     note: "john@example.com",
                     attributes: [
-                      { key: "a", value: { stringValue: "x", note: "john@example.com" } },
+                      {
+                        key: "a",
+                        value: { stringValue: "x", note: "john@example.com", toString: "0123" },
+                      },
                     ],
                   },
                 ],

@@ -135,6 +135,10 @@ const withAttribute = (value: unknown) => ({
   resourceSpans: [{ scopeSpans: [{ spans: [{ attributes: [{ key: "a", value }] }] }] }],
 });
 
+const withSpan = (span: Record<string, unknown>) => ({
+  resourceSpans: [{ scopeSpans: [{ spans: [span] }] }],
+});
+
 function post(body: BodyInit, contentType: string, extraHeaders: Record<string, string> = {}) {
   return app.request("/otlp/v1/traces", {
     method: "POST",
@@ -227,6 +231,8 @@ describe("POST /otlp/v1/traces", () => {
     ["a string in boolValue", withAttribute({ boolValue: "john@example.com" })],
     ["a non-decimal string in intValue", withAttribute({ intValue: "john@example.com" })],
     ["a non-base64 bytesValue", withAttribute({ bytesValue: "john@example.com" })],
+    ["a string in the span kind enum", withSpan({ kind: "john@example.com" })],
+    ["a string in the status code enum", withSpan({ status: { code: "john@example.com" } })],
   ])("returns 400 for valid JSON with %s", async (_, body) => {
     const res = await post(JSON.stringify(body), "application/json");
     expect(res.status).toBe(400);
