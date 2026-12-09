@@ -13,7 +13,7 @@ import {
   type PrivacyPipelineResult,
   processPrivacyPipeline,
 } from "../privacy/pipeline";
-import { callAnthropic } from "../providers/anthropic/client";
+import { callAnthropic, callAnthropicCountTokens } from "../providers/anthropic/client";
 import { createAnthropicUnmaskingStream } from "../providers/anthropic/stream-transformer";
 import {
   type AnthropicRequest,
@@ -83,30 +83,9 @@ anthropicRoutes.post(
       );
     }
 
-    let privacy: PrivacyPipelineResult<AnthropicRequest>;
-    try {
-      privacy = await processPrivacyPipeline(request, config, anthropicExtractor);
-    } catch (error) {
-      if (error instanceof PrivacyPipelineDetectionError) {
-        console.error("PII detection error:", error.cause ?? error);
-        return respondDetectionError(
-          c,
-          error.request as AnthropicRequest,
-          error.secretsResult as SecretsProcessResult<AnthropicRequest>,
-          startTime,
-        );
-      }
-      throw error;
-    }
-
-    const { secretsResult, piiResult } = privacy;
-    if (secretsResult.blocked) {
-      return respondBlocked(c, request, secretsResult, startTime);
-    }
-
-    if (!piiResult) {
-      throw new Error("PII detection result missing from privacy pipeline");
-    }
+    const privacy = await applyPrivacy(c, request, startTime);
+    if (privacy instanceof Response) return privacy;
+    const { secretsResult, piiResult, providerRequest } = privacy;
 
     const shouldRouteToLocal =
       config.mode === "route" &&
@@ -126,11 +105,6 @@ anthropicRoutes.post(
       });
     }
 
-    const providerRequest = remaskAnthropicToolUseHistory(
-      privacy.request,
-      privacy.piiMaskingContext,
-      secretsResult.maskingContext,
-    );
     const maskedContent =
       piiResult.hasPII || secretsResult.masked ? formatRequestForLog(providerRequest) : undefined;
 
@@ -141,6 +115,66 @@ anthropicRoutes.post(
       secretsResult,
       maskedContent,
     });
+  },
+);
+
+anthropicRoutes.post(
+  "/v1/messages/count_tokens",
+  zValidator("json", AnthropicRequestSchema.partial({ max_tokens: true }), (result, c) => {
+    if (!result.success) {
+      return respondError(c, `Invalid request body: ${result.error.message}`, 400);
+    }
+  }),
+  async (c) => {
+    const startTime = Date.now();
+    const request = c.req.valid("json") as AnthropicRequest;
+    const config = getConfig();
+
+    // Route mode may keep content local, and the local provider cannot count tokens.
+    if (config.mode === "route") {
+      return respondError(c, "Token counting is not available in route mode.", 404);
+    }
+
+    if (!config.providers.anthropic) {
+      return respondError(
+        c,
+        "Anthropic provider not configured. Add providers.anthropic to config.yaml.",
+        400,
+      );
+    }
+
+    const privacy = await applyPrivacy(c, request, startTime);
+    if (privacy instanceof Response) return privacy;
+
+    setResponseHeaders(
+      c,
+      config.mode,
+      "anthropic",
+      toPIIHeaderData(privacy.piiResult),
+      toSecretsHeaderData(privacy.secretsResult),
+    );
+
+    try {
+      return c.json(
+        await callAnthropicCountTokens(
+          privacy.providerRequest,
+          config.providers.anthropic,
+          c.req.header(),
+        ),
+      );
+    } catch (error) {
+      return handleProviderError(
+        c,
+        error,
+        {
+          provider: "anthropic",
+          model: request.model,
+          startTime,
+          userAgent: c.req.header("User-Agent") || null,
+        },
+        (msg) => errorFormats.anthropic.error(msg, "server_error"),
+      );
+    }
   },
 );
 
@@ -194,6 +228,44 @@ interface LocalOptions {
 function formatRequestForLog(request: AnthropicRequest): string | undefined {
   const config = getConfig();
   return formatMaskedRequestForLog(request, anthropicExtractor, config);
+}
+
+/**
+ * Mask a request for forwarding. Returns an error response when it must not be forwarded.
+ */
+async function applyPrivacy(c: Context, request: AnthropicRequest, startTime: number) {
+  let privacy: PrivacyPipelineResult<AnthropicRequest>;
+  try {
+    privacy = await processPrivacyPipeline(request, getConfig(), anthropicExtractor);
+  } catch (error) {
+    if (error instanceof PrivacyPipelineDetectionError) {
+      console.error("PII detection error:", error.cause ?? error);
+      return respondDetectionError(
+        c,
+        error.request as AnthropicRequest,
+        error.secretsResult as SecretsProcessResult<AnthropicRequest>,
+        startTime,
+      );
+    }
+    throw error;
+  }
+
+  const { secretsResult, piiResult } = privacy;
+  if (secretsResult.blocked) {
+    return respondBlocked(c, request, secretsResult, startTime);
+  }
+
+  if (!piiResult) {
+    throw new Error("PII detection result missing from privacy pipeline");
+  }
+
+  const providerRequest = remaskAnthropicToolUseHistory(
+    privacy.request,
+    privacy.piiMaskingContext,
+    secretsResult.maskingContext,
+  );
+
+  return { ...privacy, piiResult, providerRequest };
 }
 
 // --- Response handlers ---
