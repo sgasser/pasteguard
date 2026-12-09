@@ -92,6 +92,7 @@ export default {
   port,
   hostname: host,
   fetch: app.fetch,
+  idleTimeout: 180,
 };
 
 // Startup validation
