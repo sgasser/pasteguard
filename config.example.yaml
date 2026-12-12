@@ -64,10 +64,8 @@ masking:
   #     type: CUSTOMER_ID
   #     regex: true
 
-  # Roles the denylist applies to. Unset or empty = the same roles as
-  # pii_detection.scan_roles (default). The list replaces, it does not extend:
-  # list every role you want covered. The denylist is cheap, so it can cover
-  # roles the detector skips, e.g. system prompts.
+  # Roles the denylist applies to. Replaces, does not extend. Default:
+  # pii_detection.scan_roles.
   # denylist_scan_roles: [user, tool, function, mcp, system]
 
 # PII Detection settings (detector service, /analyze contract)
