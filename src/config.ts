@@ -90,12 +90,12 @@ const DenylistPatternSchema = z
 
 const KNOWN_SCAN_ROLES = ["user", "tool", "function", "mcp", "system", "developer", "assistant"];
 const DEFAULT_SCAN_ROLES = ["user", "tool", "function", "mcp"];
-const scanRoleListField = z.array(
+const scanRoleListSchema = z.array(
   z.string().refine((role) => KNOWN_SCAN_ROLES.includes(role), {
     message: `Unknown scan role (allowed: ${KNOWN_SCAN_ROLES.join(", ")})`,
   }),
 );
-const scanRolesField = scanRoleListField
+const scanRolesField = scanRoleListSchema
   .default([...DEFAULT_SCAN_ROLES])
   .transform((roles) => (roles.length > 0 ? roles : [...DEFAULT_SCAN_ROLES]));
 
@@ -109,7 +109,7 @@ const MaskingSchema = z.object({
   denylist: z.array(DenylistPatternSchema).default([]),
   // Roles the denylist applies to. Unset or empty keeps today's behaviour: the
   // denylist follows pii_detection.scan_roles.
-  denylist_scan_roles: scanRoleListField.optional(),
+  denylist_scan_roles: scanRoleListSchema.optional(),
 });
 
 const PhoneRegionSchema = z
