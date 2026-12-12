@@ -270,6 +270,31 @@ describe("PIIDetector", () => {
       }
     });
 
+    test("denylist_scan_roles replaces the denylist role set instead of extending it", async () => {
+      const config = getConfig();
+      const previousDenylist = config.masking.denylist;
+      const previousDenylistRoles = config.masking.denylist_scan_roles;
+      config.masking.denylist = [{ pattern: "ProjectX", type: "PROJECT_NAME", regex: false }];
+      config.masking.denylist_scan_roles = ["system"];
+      mockDetector({});
+
+      try {
+        const detector = new PIIDetector();
+        const request = createRequest([
+          { role: "system", content: "Launch ProjectX" },
+          { role: "user", content: "Also ProjectX" },
+        ]);
+
+        const result = await detector.analyzeRequest(request, openaiExtractor);
+
+        expect(result.spanEntities[0]).toHaveLength(1);
+        expect(result.spanEntities[1]).toHaveLength(0);
+      } finally {
+        config.masking.denylist = previousDenylist;
+        config.masking.denylist_scan_roles = previousDenylistRoles;
+      }
+    });
+
     test("keeps skipping unscanned roles for the denylist when denylist_scan_roles is unset", async () => {
       const config = getConfig();
       const previousDenylist = config.masking.denylist;

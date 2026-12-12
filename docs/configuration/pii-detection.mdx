@@ -168,7 +168,9 @@ masking:
 ```
 
 The denylist then applies to every listed role regardless of `pii_detection.scan_roles`, while the
-detector call stays gated by `scan_roles`. A role in neither list gets neither.
+detector call stays gated by `scan_roles`. A role in neither list gets neither. The list
+**replaces** the denylist role set, it does not extend it: with `denylist_scan_roles: [system]` the
+denylist stops applying to user and tool text, so list every role you want covered.
 
 When `denylist_scan_roles` is absent or empty, the denylist follows `pii_detection.scan_roles` —
 the default, unchanged behaviour. Allowed labels are the same as for `scan_roles`; unknown labels
