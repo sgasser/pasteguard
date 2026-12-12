@@ -221,7 +221,7 @@ describe("PIIDetector", () => {
       const config = getConfig();
       const previousDenylist = config.masking.denylist;
       config.masking.denylist = [{ pattern: "ProjectX", type: "PROJECT_NAME", regex: false }];
-      mockDetector({});
+      const analyzeRequests = mockDetector({});
 
       try {
         const detector = new PIIDetector();
@@ -234,6 +234,10 @@ describe("PIIDetector", () => {
 
         expect(result.hasPII).toBe(false);
         expect(result.spanEntities[0]).toHaveLength(0);
+        // The detector still runs for scanned roles, just not for the system span.
+        expect(analyzeRequests.map((r) => (r as { text: string }).text)).toEqual([
+          "No sensitive data",
+        ]);
       } finally {
         config.masking.denylist = previousDenylist;
       }
@@ -289,34 +293,6 @@ describe("PIIDetector", () => {
 
         expect(result.spanEntities[0]).toHaveLength(1);
         expect(result.spanEntities[1]).toHaveLength(0);
-      } finally {
-        config.masking.denylist = previousDenylist;
-        config.masking.denylist_scan_roles = previousDenylistRoles;
-      }
-    });
-
-    test("keeps skipping unscanned roles for the denylist when denylist_scan_roles is unset", async () => {
-      const config = getConfig();
-      const previousDenylist = config.masking.denylist;
-      const previousDenylistRoles = config.masking.denylist_scan_roles;
-      config.masking.denylist = [{ pattern: "ProjectX", type: "PROJECT_NAME", regex: false }];
-      config.masking.denylist_scan_roles = undefined;
-      const analyzeRequests = mockDetector({});
-
-      try {
-        const detector = new PIIDetector();
-        const request = createRequest([
-          { role: "system", content: "Launch ProjectX" },
-          { role: "user", content: "No sensitive data" },
-        ]);
-
-        const result = await detector.analyzeRequest(request, openaiExtractor);
-
-        expect(result.hasPII).toBe(false);
-        expect(result.spanEntities[0]).toHaveLength(0);
-        expect(analyzeRequests.map((r) => (r as { text: string }).text)).toEqual([
-          "No sensitive data",
-        ]);
       } finally {
         config.masking.denylist = previousDenylist;
         config.masking.denylist_scan_roles = previousDenylistRoles;

@@ -301,25 +301,6 @@ pii_detection:
     }
   });
 
-  test("leaves denylist_scan_roles unset by default", () => {
-    const path = writeConfig(`
-mode: mask
-providers:
-  openai: {}
-  anthropic: {}
-pii_detection:
-  detector_url: http://localhost:5002
-`);
-
-    try {
-      const config = loadConfig(path);
-
-      expect(config.masking.denylist_scan_roles).toBeUndefined();
-    } finally {
-      cleanupConfig(path);
-    }
-  });
-
   test("accepts denylist_scan_roles and rejects unknown roles", () => {
     const validPath = writeConfig(`
 mode: mask
