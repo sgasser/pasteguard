@@ -239,6 +239,65 @@ describe("PIIDetector", () => {
       }
     });
 
+    test("applies denylist to roles outside scan_roles when denylist_scan_roles is set", async () => {
+      const config = getConfig();
+      const previousDenylist = config.masking.denylist;
+      const previousDenylistRoles = config.masking.denylist_scan_roles;
+      config.masking.denylist = [{ pattern: "ProjectX", type: "PROJECT_NAME", regex: false }];
+      config.masking.denylist_scan_roles = ["user", "system"];
+      const analyzeRequests = mockDetector({});
+
+      try {
+        const detector = new PIIDetector();
+        const request = createRequest([
+          { role: "system", content: "Launch ProjectX" },
+          { role: "user", content: "No sensitive data" },
+        ]);
+
+        const result = await detector.analyzeRequest(request, openaiExtractor);
+
+        expect(result.hasPII).toBe(true);
+        expect(result.spanEntities[0]).toEqual([
+          { entity_type: "PROJECT_NAME", start: 7, end: 15, score: 1 },
+        ]);
+        // The detector stays gated by pii_detection.scan_roles: only the user span is sent.
+        expect(analyzeRequests.map((r) => (r as { text: string }).text)).toEqual([
+          "No sensitive data",
+        ]);
+      } finally {
+        config.masking.denylist = previousDenylist;
+        config.masking.denylist_scan_roles = previousDenylistRoles;
+      }
+    });
+
+    test("keeps skipping unscanned roles for the denylist when denylist_scan_roles is unset", async () => {
+      const config = getConfig();
+      const previousDenylist = config.masking.denylist;
+      const previousDenylistRoles = config.masking.denylist_scan_roles;
+      config.masking.denylist = [{ pattern: "ProjectX", type: "PROJECT_NAME", regex: false }];
+      config.masking.denylist_scan_roles = undefined;
+      const analyzeRequests = mockDetector({});
+
+      try {
+        const detector = new PIIDetector();
+        const request = createRequest([
+          { role: "system", content: "Launch ProjectX" },
+          { role: "user", content: "No sensitive data" },
+        ]);
+
+        const result = await detector.analyzeRequest(request, openaiExtractor);
+
+        expect(result.hasPII).toBe(false);
+        expect(result.spanEntities[0]).toHaveLength(0);
+        expect(analyzeRequests.map((r) => (r as { text: string }).text)).toEqual([
+          "No sensitive data",
+        ]);
+      } finally {
+        config.masking.denylist = previousDenylist;
+        config.masking.denylist_scan_roles = previousDenylistRoles;
+      }
+    });
+
     test("detects PII in earlier user message", async () => {
       mockDetector({
         "secret@email.com": [{ entity_type: "EMAIL_ADDRESS", start: 12, end: 28, score: 0.99 }],
