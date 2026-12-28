@@ -130,7 +130,7 @@ def test_gliner_calls_model_with_only_emitted_semantic_labels(monkeypatch):
     mock_gliner = Mock()
     mock_gliner.predict_entities.return_value = []
     monkeypatch.setattr(layer, "_model", mock_gliner)
-    layer._predict_window.cache_clear()
+    layer._window_cache.clear()
 
     assert detect_gliner(text, 0.0) == []
 
@@ -224,3 +224,64 @@ def test_window_inference_cache(monkeypatch):
 
     # Hits once for the original cache miss, and only once more for the repeated content
     assert mock_gliner.predict_entities.call_count == 2
+
+
+def test_many_gives_each_text_its_own_spans(monkeypatch):
+    def entities(text):
+        start = text.find("Ada")
+        found = {"start": start, "end": start + len("Ada"), "label": "person", "score": 1.0}
+        return [found] if start >= 0 else []
+
+    model = Mock()
+    model.inference.side_effect = lambda texts, *_, **__: [entities(text) for text in texts]
+    monkeypatch.setattr(layer, "_model", model)
+    layer._window_cache.clear()
+    long = " ".join(["word"] * (_MAX_TOKENS * 2)) + " Ada"
+    texts = ["Ada", "", long, "nobody", "ask Ada"]
+
+    found = layer.detect_gliner_many(texts)
+
+    assert [
+        [text[s.start : s.end] for s in spans] for text, spans in zip(texts, found, strict=True)
+    ] == [
+        ["Ada"],
+        [],
+        ["Ada"],
+        [],
+        ["Ada"],
+    ]
+
+
+def test_many_shares_the_cache_with_single_texts(monkeypatch):
+    model = Mock()
+    model.predict_entities.return_value = []
+    model.inference.side_effect = lambda texts, *_, **__: [[] for _ in texts]
+    monkeypatch.setattr(layer, "_model", model)
+    layer._window_cache.clear()
+
+    detect_gliner("seen alone", 0.0)
+    layer.detect_gliner_many(["seen alone", "new", "new"], 0.0)
+    layer.detect_gliner_many(["seen alone", "new"], 0.0)
+    detect_gliner("new", 0.0)
+
+    assert [call.args[0] for call in model.inference.call_args_list] == [["new"]]
+    assert model.predict_entities.call_count == 1
+
+
+def test_window_cache_drops_the_least_recently_used(monkeypatch):
+    monkeypatch.setattr(layer, "MODEL_INFERENCE_CACHE_SIZE", 2)
+    layer._window_cache.clear()
+    layer._remember("a", [])
+    layer._remember("b", [])
+    layer._cached("a")
+    layer._remember("c", [])
+
+    assert list(layer._window_cache) == ["a", "c"]
+
+
+def test_batches_hold_every_text_once_and_do_not_mix_long_with_short():
+    texts = ["short text"] * 20 + ["word " * 300] * 2
+    batches = layer._batches(texts)
+    assert sorted(i for batch in batches for i in batch) == list(range(22))
+    assert all(len(batch) <= layer._BATCH_SIZE for batch in batches)
+    assert [batch for batch in batches if 20 in batch or 21 in batch] == [[20], [21]]

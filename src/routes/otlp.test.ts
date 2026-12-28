@@ -31,6 +31,7 @@ const mockLogRequest = mock(() => {});
 const realDetect = await import("../pii/detect");
 const detector = new realDetect.PIIDetector();
 detector.detectPII = mockDetectPII;
+detector.detectPIIMany = (texts) => Promise.all(texts.map((text) => mockDetectPII(text)));
 mock.module("../pii/detect", () => ({ ...realDetect, getPIIDetector: () => detector }));
 
 const realLogger = await import("../logging/logger");

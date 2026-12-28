@@ -16,7 +16,8 @@ or checksum, not by language.
 - **Semantic layer** — a loaded backend for names, locations, and street
   addresses. GLiNER is currently the only enabled backend.
 
-The detector speaks the `/analyze` HTTP contract, is configured through the
+The detector speaks the `/analyze` HTTP contract, with `/analyze/many` for
+several texts in one request, is configured through the
 `detector_url` setting, and runs as a separate service (see
 [`detector/`](https://github.com/sgasser/pasteguard/tree/main/detector)).
 Backend selection does not change the deterministic layer or response contract.
