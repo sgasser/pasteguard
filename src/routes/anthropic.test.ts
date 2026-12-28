@@ -609,6 +609,22 @@ describe("POST /anthropic/v1/messages", () => {
     }
   });
 
+  test("accepts tools defined by Anthropic, which have no input schema", () => {
+    const parse = (tool: Record<string, unknown>) =>
+      AnthropicRequestSchema.safeParse({
+        model: "claude-opus-4-8",
+        max_tokens: 64000,
+        messages: [{ role: "user", content: "Hello" }],
+        tools: [tool],
+      });
+    const search = { type: "web_search_20250305", name: "web_search", max_uses: 8 };
+
+    expect(parse(search).data?.tools).toEqual([search]);
+    expect(parse({ type: "advisor_20260301", name: "advisor" }).success).toBe(true);
+    expect(parse({ name: "query" }).success).toBe(false);
+    expect(parse({ type: "custom", name: "query" }).success).toBe(false);
+  });
+
   test("rejects content block types PasteGuard does not know how to scan", () => {
     const result = AnthropicRequestSchema.safeParse({
       model: "claude-opus-4-8",
