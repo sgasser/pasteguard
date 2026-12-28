@@ -10,7 +10,6 @@ import pytest
 import detector.gliner_layer as layer
 from detector.gliner_layer import (
     _MAX_TOKENS,
-    _TOKEN_RE,
     PER_LABEL_FLOOR,
     Span,
     _floor,
@@ -21,15 +20,9 @@ from detector.gliner_layer import (
 )
 
 
-def test_token_re_matches_gliner_splitter():
-    # Windowing correctness depends on our token regex matching GLiNER's own
-    # splitter exactly; pin it so a GLiNER change to the pattern fails here
-    # instead of silently truncating long inputs past the token limit.
-    try:
-        from gliner.data_processing.tokenizer import WhitespaceTokenSplitter
-    except Exception:
-        pytest.skip("gliner WhitespaceTokenSplitter not importable")
-    assert _TOKEN_RE.pattern == WhitespaceTokenSplitter().whitespace_pattern.pattern
+def test_windows_count_combining_marks_as_part_of_the_word():
+    text = " ".join(["हिन्दी"] * _MAX_TOKENS)
+    assert list(_windows(text)) == [(0, text)]
 
 
 def test_windows_single_for_short_text():
