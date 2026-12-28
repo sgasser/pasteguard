@@ -219,6 +219,7 @@ export const responsesExtractor: RequestExtractor<ResponsesRequest, ResponsesRes
       partIndex: 0,
       role: item.role,
       ...(isInToolCall(request, item.path) && { isToolInput: true }),
+      ...(isResponsesFunctionCallArguments(request, item.path) && { isSerializedJson: true }),
     }));
   },
 

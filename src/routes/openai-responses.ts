@@ -266,10 +266,13 @@ export function remaskKnownValues(
   const ordered = [...replacements].sort(([a], [b]) => b.length - a.length);
   const escapePattern = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   // Placeholders match first, so that a known value such as "LOCATION" is not replaced inside them.
-  const placeholders = contexts.flatMap((context) => Object.keys(context?.mapping ?? {}));
-  const placeholderPattern = new RegExp(`(${placeholders.map(escapePattern).join("|")})`);
+  const names = contexts
+    .flatMap((context) => Object.keys(context?.mapping ?? {}))
+    .map((placeholder) => escapePattern(placeholder.slice(2, -2)));
+  const anyPlaceholder = `\\[\\[(?:${names.join("|")})\\]\\]`;
+  const placeholderPattern = new RegExp(`(${anyPlaceholder})`);
   const createPattern = (values: string[]) =>
-    new RegExp([...placeholders, ...values].map(escapePattern).join("|"), "g");
+    new RegExp([anyPlaceholder, ...values.map(escapePattern)].join("|"), "g");
   const rawPattern = createPattern(ordered.map(([value]) => value));
   const serializedReplacements = new Map<string, string>();
   for (const [original, placeholder] of ordered) {

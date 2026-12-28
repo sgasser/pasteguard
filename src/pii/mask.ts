@@ -100,12 +100,29 @@ function maskSpansWithEntities(
   const detected = maskHits(hits, existingContext);
   if (!hits.some((entities, i) => entities.length > 0 && spans[i].isToolInput)) return detected;
 
-  const knownValues = indexByCharacterPair(Object.keys(detected.context.reverseMapping));
-  const extended = hits.map((entities, i) =>
-    spans[i].isToolInput ? extendHits(spans[i].text, entities, knownValues) : entities,
-  );
+  const { reverseMapping } = detected.context;
+  const knownValues = indexByCharacterPair(Object.keys(reverseMapping));
+  const knownInJson = spans.some((span) => span.isSerializedJson)
+    ? indexByCharacterPair(addEscapedValues(reverseMapping))
+    : knownValues;
+  const extended = hits.map((entities, i) => {
+    const { text, isToolInput, isSerializedJson } = spans[i];
+    if (!isToolInput) return entities;
+    return extendHits(text, entities, isSerializedJson ? knownInJson : knownValues);
+  });
   const isExtended = extended.some((entities, i) => entities.some((hit, j) => hit !== hits[i][j]));
   return isExtended ? maskHits(extended, detected.context) : detected;
+}
+
+/** Lists the known values with JSON escapes and gives each one the placeholder of its value. */
+function addEscapedValues(reverseMapping: PlaceholderContext["reverseMapping"]): string[] {
+  return Object.entries(reverseMapping).flatMap(([value, placeholder]) => {
+    const escaped = JSON.stringify(value).slice(1, -1);
+    if (escaped === value) return value;
+    if (Object.hasOwn(reverseMapping, escaped)) return [];
+    reverseMapping[escaped] = placeholder;
+    return escaped;
+  });
 }
 
 /** Extends each hit to the known value around it, so that no part of the value stays readable. */

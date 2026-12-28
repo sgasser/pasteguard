@@ -317,6 +317,55 @@ describe("Codex proxy", () => {
     expect(((await response.json()) as { output: unknown }).output).toEqual(input);
   });
 
+  test.each([
+    {
+      name: "masks a known two-line address in full when only a part is found in the arguments",
+      known: "Goethestraße 7a\n80336 München",
+      query: "Goethestraße 7a\n80336 München",
+      found: "Goethestraße 7a",
+      masked: '{"q":"[[LOCATION_1]]","n":1}',
+    },
+    {
+      name: "keeps the arguments valid when a known value ends with a quote",
+      known: 'Goethestraße 7a"',
+      query: "Goethestraße 7a",
+      found: "Goethestraße 7a",
+      masked: '{"q":"[[LOCATION_2]]","n":1}',
+    },
+  ])("$name", async ({ known, query, found, masked }) => {
+    const args = JSON.stringify({ q: query, n: 1 });
+    const start = args.indexOf(found);
+    const spanEntities = [
+      [{ entity_type: "LOCATION", start: 0, end: known.length, score: 0.9 }],
+      [{ entity_type: "LOCATION", start, end: start + found.length, score: 0.9 }],
+    ];
+    mockAnalyzeRequest.mockResolvedValueOnce({
+      hasPII: true,
+      spanEntities,
+      allEntities: spanEntities.flat(),
+      scanTimeMs: 1,
+    });
+    let upstreamBody: { input: Array<Record<string, unknown>> } | undefined;
+    globalThis.fetch = (async (_target: string | URL | Request, init?: RequestInit) => {
+      upstreamBody = JSON.parse(String(init?.body));
+      return Response.json({ id: "resp_1", output: upstreamBody?.input });
+    }) as typeof fetch;
+    const input = [
+      { type: "message", role: "user", content: known },
+      { type: "function_call", call_id: "c1", name: "search", arguments: args },
+    ];
+
+    const response = await app.request("/codex/responses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "gpt-5.5", input }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(upstreamBody?.input[1].arguments).toBe(masked);
+    expect(((await response.json()) as { output: unknown }).output).toEqual(input);
+  });
+
   test("masks and logs Codex MCP output fields", async () => {
     const calls: CapturedRequest[] = [];
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
