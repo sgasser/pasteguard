@@ -9,6 +9,8 @@ const EXCLUDED_HEADERS = new Set([
   "trailer",
   "transfer-encoding",
   "upgrade",
+  // Folder and git remotes of the project. The same data is masked in the body.
+  "x-codex-turn-metadata",
   "x-openwebui-chat-id",
 ]);
 

@@ -79,6 +79,14 @@ export const ToolSchema = z
   })
   .passthrough();
 
+// Tools defined by Anthropic, such as web search, carry a dated type instead of an input schema.
+export const AnthropicToolSchema = z
+  .object({
+    type: z.string().regex(/_\d{8}$/),
+    name: z.string(),
+  })
+  .passthrough();
+
 // Claude Code adds and removes tools mid-conversation with these blocks inside
 // system-role messages. A tool is either referenced by name or defined inline.
 const ToolReferenceSchema = z
@@ -136,7 +144,7 @@ export const AnthropicRequestSchema = z
     messages: z.array(AnthropicMessageSchema).min(1),
     max_tokens: z.number(),
     system: z.union([z.string(), z.array(ContentBlockSchema)]).optional(),
-    tools: z.array(ToolSchema).optional(),
+    tools: z.array(z.union([ToolSchema, AnthropicToolSchema])).optional(),
     tool_choice: z
       .object({
         type: z.enum(["auto", "any", "tool"]),
