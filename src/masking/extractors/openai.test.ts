@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { PlaceholderContext } from "../../masking/context";
+import { createPlaceholderContext, type PlaceholderContext } from "../../masking/context";
 import {
   type OpenAIMessage,
   type OpenAIRequest,
@@ -881,5 +881,15 @@ describe("OpenAI Text Extractor", () => {
       const cutOff = `{"token":"sk${cut}`;
       expect(openaiExtractor.extractTexts(toolCallRequest(cutOff))[0].text).toBe(cutOff);
     }
+  });
+
+  test("keeps a masked argument whose placeholder contains the known value", () => {
+    const context = createPlaceholderContext();
+    context.mapping["[[ACME_1]]"] = "ACME";
+    const request = toolCallRequest('{"a":"[[ACME_1]]","b":"ACME"}');
+
+    expect(toolCallArguments(remaskOpenAIToolCallArguments(request, [context]))).toBe(
+      '{"a":"[[ACME_1]]","b":"[[ACME_1]]"}',
+    );
   });
 });

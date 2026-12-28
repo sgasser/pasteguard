@@ -90,12 +90,13 @@ function knownValueReplacements(
   for (const context of contexts) {
     if (!context) continue;
     for (const [placeholder, original] of Object.entries(context.mapping)) {
-      if (original.length === 0 || originals.has(original)) continue;
-      originals.add(original);
-      replacements.push({
-        original,
-        serializedPlaceholder: JSON.stringify(placeholder).slice(1, -1),
-      });
+      const serializedPlaceholder = JSON.stringify(placeholder).slice(1, -1);
+      // A placeholder stands for itself, so a value inside its name, such as a type, stays untouched.
+      for (const value of [original, placeholder]) {
+        if (value.length === 0 || originals.has(value)) continue;
+        originals.add(value);
+        replacements.push({ original: value, serializedPlaceholder });
+      }
     }
   }
 
