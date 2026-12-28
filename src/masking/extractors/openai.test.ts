@@ -883,6 +883,46 @@ describe("OpenAI Text Extractor", () => {
     }
   });
 
+  test("restores deprecated function_call arguments as valid JSON", () => {
+    const context = createPlaceholderContext();
+    context.mapping["[[PERSON_1]]"] = 'Ann "A" Lee';
+    const response = {
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: "assistant",
+            content: null,
+            function_call: { name: "send", arguments: '{"to":"[[PERSON_1]]"}' },
+          },
+        },
+      ],
+      // biome-ignore lint/suspicious/noExplicitAny: function_call is passthrough
+    } as any;
+    // biome-ignore lint/suspicious/noExplicitAny: function_call is passthrough
+    const message = openaiExtractor.unmaskResponse(response, context).choices[0].message as any;
+
+    expect(JSON.parse(message.function_call.arguments)).toEqual({ to: 'Ann "A" Lee' });
+    expect(message.function_call.name).toBe("send");
+  });
+
+  test("remasks known values in replayed deprecated function_call arguments", () => {
+    const context = createPlaceholderContext();
+    context.mapping["[[BEARER_TOKEN_1]]"] = "opaque-token";
+    const message = {
+      role: "assistant",
+      content: null,
+      function_call: { name: "send", arguments: '{"token":"opaque-token"}' },
+      // biome-ignore lint/suspicious/noExplicitAny: function_call is passthrough
+    } as any;
+    const result = remaskOpenAIToolCallArguments(createRequest([message]), [context]);
+
+    expect(result.messages[0]).toEqual({
+      ...message,
+      function_call: { name: "send", arguments: '{"token":"[[BEARER_TOKEN_1]]"}' },
+    });
+  });
+
   test("keeps a masked argument whose placeholder contains the known value", () => {
     const context = createPlaceholderContext();
     context.mapping["[[ACME_1]]"] = "ACME";

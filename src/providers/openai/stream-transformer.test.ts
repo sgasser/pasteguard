@@ -844,4 +844,29 @@ describe("createUnmaskingStream", () => {
       events.some((event) => String(event.choices[0]?.delta.content ?? "").includes("hello")),
     ).toBe(true);
   });
+
+  test.each([
+    ["stop", ""],
+    [null, "data: [DONE]\n\n"],
+  ])("restores deprecated function_call arguments (finish_reason %p)", async (finish, end) => {
+    const context = createMaskingContext();
+    context.mapping["[[PERSON_1]]"] = 'Ann "A" Lee';
+    const event = (argumentsFragment: string, finish_reason: string | null = null) =>
+      createSSEEvent({
+        choices: [
+          { index: 0, delta: { function_call: { arguments: argumentsFragment } }, finish_reason },
+        ],
+      });
+    const chunks = [event('{"to":"[[PERS'), event('ON_1]]","x":"['), event("", finish), end];
+
+    const output = await consumeStream(
+      createUnmaskingStream(createSSEStream(chunks), context, defaultConfig),
+    );
+    const deltas = parseJsonEvents(output).flatMap((parsed) => parsed.choices.map((c) => c.delta));
+
+    expect(
+      deltas.map((delta) => (delta.function_call as { arguments: string }).arguments).join(""),
+    ).toBe('{"to":"Ann \\"A\\" Lee","x":"[');
+    expect(deltas.some((delta) => "tool_calls" in delta)).toBe(false);
+  });
 });
