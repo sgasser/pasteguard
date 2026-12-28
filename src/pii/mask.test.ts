@@ -90,6 +90,61 @@ describe("maskRequest with PIIDetectionResult", () => {
   });
 });
 
+describe("known values around a hit in a tool call", () => {
+  const address = "Goethestraße 7a, 80336 München";
+  const hit = (text: string, value: string, entity_type = "LOCATION"): PIIEntity => {
+    const start = text.indexOf(value);
+    return { entity_type, start, end: start + value.length, score: 0.9 };
+  };
+  /** Masks a tool call after user messages that are known values, and returns its argument. */
+  const maskArgument = (known: string[], argument: string, hits: PIIEntity[]) => {
+    const { request, context } = maskRequest(
+      createRequest([
+        ...known.map((content) => ({ role: "user" as const, content })),
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "1",
+              type: "function",
+              function: { name: "f", arguments: JSON.stringify({ q: argument }) },
+            },
+          ],
+        },
+      ]),
+      createPIIResultFromSpans([...known.map((value) => [hit(value, value)]), hits]),
+      openaiExtractor,
+    );
+    const [call] = request.messages[known.length].tool_calls as [
+      { function: { arguments: string } },
+    ];
+    const masked = JSON.parse(call.function.arguments).q;
+    expect(restorePlaceholders(masked, context)).toBe(argument);
+    return masked;
+  };
+
+  test("extends short hits to the full value", () => {
+    const text = `Karl ${address}`;
+    const hits = [hit(text, "80336"), hit(text, "München", "PERSON")];
+
+    expect(maskArgument([address], text, hits)).toBe("Karl [[LOCATION_1]]");
+  });
+
+  test("does not cut a known value that overlaps the full one", () => {
+    const text = `Karl Tann ${address}`;
+    const masked = maskArgument(["Karl Tann", `Tann ${address}`], text, [
+      hit(text, "80336 München"),
+    ]);
+
+    expect(masked).toBe("Karl Tann Goethestraße 7a, [[LOCATION_3]]");
+  });
+
+  test("does not match a value that would start before the text", () => {
+    expect(maskArgument(["Berg 7"], "erg 7", [hit("erg 7", "7")])).toBe("erg [[LOCATION_2]]");
+  });
+});
+
 describe("PII conflict resolution", () => {
   test("handles overlapping entities with same start - keeps longer", () => {
     const text = "Given Eric's feedback";

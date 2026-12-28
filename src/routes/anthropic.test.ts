@@ -289,6 +289,60 @@ describe("POST /anthropic/v1/messages", () => {
     });
   });
 
+  test("masks a known address in full when the detector finds only a part in a tool input", async () => {
+    const address = "Goethestraße 7a, 80336 München";
+    const userText = `Karl wohnt in der ${address}`;
+    const query = `Karl ${address}`;
+    const hit = (text: string, value: string) => ({
+      entity_type: "LOCATION",
+      start: text.indexOf(value),
+      end: text.indexOf(value) + value.length,
+      score: 0.9,
+    });
+    const spanEntities = [[hit(userText, address)], [hit(query, "80336 München")], []];
+    mockAnalyzeRequest.mockResolvedValueOnce({
+      hasPII: true,
+      spanEntities,
+      allEntities: spanEntities.flat(),
+      scanTimeMs: 2,
+    });
+
+    let upstreamBody: { messages: Array<{ content: unknown }> } | undefined;
+    globalThis.fetch = (async (_target: string | URL | Request, init?: RequestInit) => {
+      upstreamBody = JSON.parse(String(init?.body));
+      return Response.json({ type: "message", role: "assistant", content: [] });
+    }) as typeof fetch;
+
+    config.mode = "mask";
+    const response = await app.request("/anthropic/v1/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "claude-test",
+        max_tokens: 128,
+        messages: [
+          { role: "user", content: userText },
+          {
+            role: "assistant",
+            content: [
+              { type: "tool_use", id: "tool_123", name: "search", input: { filter: { q: query } } },
+            ],
+          },
+          {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "tool_123", content: "none" }],
+          },
+        ],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(upstreamBody?.messages[1].content).toMatchObject([
+      { input: { filter: { q: "Karl [[LOCATION_1]]" } } },
+    ]);
+    expect(JSON.stringify(upstreamBody)).not.toContain("Goethestraße");
+  });
+
   test("masks PII in tool_addition descriptions like ordinary system text", async () => {
     const email = "jane@example.com";
     const systemText = `Contact ${email} for support`;

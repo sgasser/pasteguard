@@ -607,6 +607,7 @@ export const openaiExtractor: RequestExtractor<OpenAIRequest, OpenAIResponse> = 
             partIndex,
             nestedPartIndex,
             role: "tool",
+            isToolInput: true,
           });
         });
       };
