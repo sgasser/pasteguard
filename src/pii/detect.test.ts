@@ -29,23 +29,14 @@ function mockDetector(
     }
 
     if (urlStr.includes("/analyze") && init?.body) {
-      const body = JSON.parse(init.body as string);
-      analyzeRequests.push(body);
-      const text = body.text as string;
-
-      for (const [key, entities] of Object.entries(responses)) {
-        if (text.includes(key)) {
-          return new Response(JSON.stringify(entities), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          });
-        }
-      }
-
-      return new Response(JSON.stringify([]), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+      const { texts, ...body } = JSON.parse(init.body as string);
+      const findings = (text: string) => {
+        analyzeRequests.push({ ...body, text });
+        return Object.entries(responses).find(([key]) => text.includes(key))?.[1] ?? [];
+      };
+      return Response.json(
+        urlStr.endsWith("/many") ? texts.map(findings) : findings(body.text as string),
+      );
     }
 
     return originalFetch(url, init);
@@ -150,7 +141,7 @@ describe("PIIDetector", () => {
       expect(analyzeRequests).toEqual([expect.objectContaining({ text: "mcp-pii here" })]);
     });
 
-    test("scans spans sequentially to avoid detector-side inference queue timeouts", async () => {
+    test("sends one request at a time to avoid detector-side inference queue timeouts", async () => {
       const analyzeRequests: string[] = [];
       let inFlight = 0;
       let maxInFlight = 0;
@@ -175,16 +166,18 @@ describe("PIIDetector", () => {
       }) as unknown as typeof fetch;
 
       const detector = new PIIDetector();
+      // Too long to share a request.
+      const texts = ["first", "second", "third"].map((text) => text.padEnd(5000, "."));
       const spans: TextSpan[] = [
-        { text: "first", path: "0", messageIndex: 0, partIndex: 0, role: "user" },
-        { text: "second", path: "1", messageIndex: 1, partIndex: 0, role: "user" },
-        { text: "third", path: "2", messageIndex: 2, partIndex: 0, role: "user" },
+        { text: texts[0], path: "0", messageIndex: 0, partIndex: 0, role: "user" },
+        { text: texts[1], path: "1", messageIndex: 1, partIndex: 0, role: "user" },
+        { text: texts[2], path: "2", messageIndex: 2, partIndex: 0, role: "user" },
       ];
 
       const result = await detector.analyzeRequest(spans, spanExtractor);
 
       expect(result.hasPII).toBe(false);
-      expect(analyzeRequests).toEqual(["first", "second", "third"]);
+      expect(analyzeRequests).toEqual(texts);
       expect(maxInFlight).toBe(1);
     });
 
@@ -585,6 +578,72 @@ describe("PIIDetector", () => {
       } finally {
         config.pii_detection.phone_regions = previousPhoneRegions;
       }
+    });
+  });
+
+  describe("detectPIIMany", () => {
+    const person = (end: number) => ({ entity_type: "PERSON", start: 0, end, score: 0.9 });
+
+    /** Finds each whole text as a person. Returns the path and texts of every request. */
+    function recordDetector(answerMany: (texts: string[]) => Response) {
+      const requests: Array<{ path: string; texts: string[] }> = [];
+      globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
+        const { text, texts } = JSON.parse(init?.body as string);
+        requests.push({ path: new URL(url.toString()).pathname, texts: texts ?? [text] });
+        return texts ? answerMany(texts) : Response.json([person(text.length)]);
+      }) as unknown as typeof fetch;
+      return requests;
+    }
+    const answerAll = (texts: string[]) => Response.json(texts.map((t) => [person(t.length)]));
+
+    test("sends short texts together and keeps their order", async () => {
+      const requests = recordDetector(answerAll);
+      const texts = ["a", "bb", "ccc"];
+
+      const result = await new PIIDetector().detectPIIMany(texts);
+
+      expect(requests).toEqual([{ path: "/analyze/many", texts }]);
+      expect(result).toEqual([[person(1)], [person(2)], [person(3)]]);
+    });
+
+    test("limits a request by texts and by length, and sends a long text alone", async () => {
+      const requests = recordDetector(answerAll);
+      const texts = [
+        ...Array(33).fill("short"),
+        "x".repeat(9000),
+        "y".repeat(5000),
+        "z".repeat(5000),
+      ];
+
+      const result = await new PIIDetector().detectPIIMany(texts);
+
+      expect(requests.map((r) => [r.path, r.texts.length])).toEqual([
+        ["/analyze/many", 32],
+        ["/analyze", 1],
+        ["/analyze", 1],
+        ["/analyze", 1],
+        ["/analyze", 1],
+      ]);
+      expect(result.map(([entity]) => entity.end)).toEqual(texts.map((t) => t.length));
+    });
+
+    test("uses /analyze when the detector does not know /analyze/many", async () => {
+      const requests = recordDetector(() => new Response("Not Found", { status: 404 }));
+
+      const result = await new PIIDetector().detectPIIMany(["a", "bb"]);
+
+      expect(requests.map((r) => r.path)).toEqual(["/analyze/many", "/analyze", "/analyze"]);
+      expect(result).toEqual([[person(1)], [person(2)]]);
+    });
+
+    test("fails when the detector reports an error or leaves out a text", async () => {
+      recordDetector(() => new Response("broken", { status: 500 }));
+      await expect(new PIIDetector().detectPIIMany(["a", "bb"])).rejects.toThrow("500");
+
+      recordDetector(() => Response.json([[]]));
+      await expect(new PIIDetector().detectPIIMany(["a", "bb"])).rejects.toThrow(
+        "expected 2 results",
+      );
     });
   });
 

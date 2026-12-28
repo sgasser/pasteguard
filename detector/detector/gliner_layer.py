@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import threading
+from collections import OrderedDict
 from collections.abc import Iterable
 from functools import lru_cache
 from math import isfinite
@@ -152,9 +153,29 @@ def load_model(model_name: str = DEFAULT_MODEL) -> None:
         _loaded_model_name = model_name
 
 
-@lru_cache(maxsize=MODEL_INFERENCE_CACHE_SIZE)
-def _predict_window(text: str):
-    return _model.predict_entities(text, _LABELS, threshold=max(0.0, _PREDICT_FLOOR))
+# Least recently used first. Read and written only while _infer_lock is held.
+_window_cache: OrderedDict[str, list[Any]] = OrderedDict()
+
+
+def _cached(window: str) -> list[Any] | None:
+    entities = _window_cache.get(window)
+    if entities is not None:
+        _window_cache.move_to_end(window)
+    return entities
+
+
+def _remember(window: str, entities: list[Any]) -> None:
+    _window_cache[window] = entities
+    if len(_window_cache) > MODEL_INFERENCE_CACHE_SIZE:
+        _window_cache.popitem(last=False)
+
+
+def _predict_window(text: str) -> list[Any]:
+    entities = _cached(text)
+    if entities is None:
+        entities = _model.predict_entities(text, _LABELS, threshold=max(0.0, _PREDICT_FLOOR))
+        _remember(text, entities)
+    return entities
 
 
 def detect_gliner(text: str, score_threshold: float = 0.0) -> list[Span]:
@@ -185,27 +206,27 @@ def detect_gliner_many(texts: list[str], score_threshold: float = 0.0) -> list[l
     """Same result as detect_gliner for each text, in fewer passes of the model."""
     if _model is None:
         raise RuntimeError("GLiNER model not loaded; load_semantic_backend() selects and loads it")
-    windows = [
-        (index, offset, sub)
-        for index, text in enumerate(texts)
-        if text
-        for offset, sub in _windows(text)
-    ]
-    predictions: list[list[tuple[int, list[Any]]]] = [[] for _ in texts]
-    for batch in _batches([sub for _, _, sub in windows]):
+    windows = [list(_windows(text)) if text else [] for text in texts]
+    unique = dict.fromkeys(sub for found in windows for _, sub in found)
+    with _infer_lock:
+        known = {sub: entities for sub in unique if (entities := _cached(sub)) is not None}
+    missing = [sub for sub in unique if sub not in known]
+    for batch in _batches(missing):
+        subs = [missing[i] for i in batch]
+        # Released between batches, so a short request does not wait for a long one.
         with _infer_lock:
             answers = _model.inference(
-                [windows[i][2] for i in batch],
+                subs,
                 _LABELS,
                 threshold=max(0.0, _PREDICT_FLOOR),
-                batch_size=len(batch),
+                batch_size=len(subs),
             )
-        for i, entities in zip(batch, answers, strict=True):
-            index, offset, _ = windows[i]
-            predictions[index].append((offset, entities))
+            for sub, entities in zip(subs, answers, strict=True):
+                _remember(sub, entities)
+                known[sub] = entities
     return [
-        _to_spans(text, found, score_threshold)
-        for text, found in zip(texts, predictions, strict=True)
+        _to_spans(text, [(offset, known[sub]) for offset, sub in found], score_threshold)
+        for text, found in zip(texts, windows, strict=True)
     ]
 
 
