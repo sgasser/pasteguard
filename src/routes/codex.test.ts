@@ -259,6 +259,64 @@ describe("Codex proxy", () => {
     expect(upstreamBody?.input[2].arguments).toBe('{"q":"Karl [[LOCATION_1]]"}');
   });
 
+  test.each([
+    {
+      name: "keeps placeholders intact when a known value is part of their name",
+      output: "LOCATION VARCHAR(80)",
+      value: "LOCATION",
+      masked: "[[LOCATION_2]] VARCHAR(80)",
+    },
+    {
+      name: "does not search tool outputs for known values",
+      output: "listen [::]:80; use std::fs::File;",
+      value: "::",
+      masked: "listen [[[LOCATION_2]]]:80; use std::fs::File;",
+    },
+  ])("$name", async ({ output, value, masked }) => {
+    const address = "Goethestraße 7a, 80336 München";
+    const args = JSON.stringify({ q: address });
+    const texts = [
+      [address, address],
+      [output, value],
+      [`echo ${address}`, address],
+      [args, address],
+    ];
+    const spanEntities = texts.map(([text, found]) => {
+      const start = text.indexOf(found);
+      return [{ entity_type: "LOCATION", start, end: start + found.length, score: 0.9 }];
+    });
+    mockAnalyzeRequest.mockResolvedValueOnce({
+      hasPII: true,
+      spanEntities,
+      allEntities: spanEntities.flat(),
+      scanTimeMs: 1,
+    });
+    let upstreamBody: { input: Array<Record<string, unknown>> } | undefined;
+    globalThis.fetch = (async (_target: string | URL | Request, init?: RequestInit) => {
+      upstreamBody = JSON.parse(String(init?.body));
+      return Response.json({ id: "resp_1", output: upstreamBody?.input });
+    }) as typeof fetch;
+    const input = [
+      { type: "message", role: "user", content: address },
+      { type: "custom_tool_call_output", call_id: "c1", output },
+      { type: "custom_tool_call", call_id: "c2", name: "exec", input: `echo ${address}` },
+      { type: "function_call", call_id: "c3", name: "search", arguments: args },
+    ];
+
+    const response = await app.request("/codex/responses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "gpt-5.5", input }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(upstreamBody?.input[0].content).toBe("[[LOCATION_1]]");
+    expect(upstreamBody?.input[1].output).toBe(masked);
+    expect(upstreamBody?.input[2].input).toBe("echo [[LOCATION_1]]");
+    expect(upstreamBody?.input[3].arguments).toBe('{"q":"[[LOCATION_1]]"}');
+    expect(((await response.json()) as { output: unknown }).output).toEqual(input);
+  });
+
   test("masks and logs Codex MCP output fields", async () => {
     const calls: CapturedRequest[] = [];
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {

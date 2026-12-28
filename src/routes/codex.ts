@@ -99,7 +99,11 @@ codexRoutes.post(
     }
 
     const upstreamRequest = addPlaceholderInstruction(
-      remaskKnownValues(privacy.request, secretsResult.maskingContext, privacy.piiMaskingContext),
+      remaskKnownValues(
+        privacy.request,
+        [secretsResult.maskingContext, privacy.piiMaskingContext],
+        responsesExtractor.extractTexts(privacy.request).filter((span) => span.isToolInput),
+      ),
       appendResponsesInstructions,
       config.masking,
       { piiContext: privacy.piiMaskingContext, secretsContext: secretsResult.maskingContext },
