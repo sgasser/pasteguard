@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import threading
+from collections.abc import Iterable
 from functools import lru_cache
 from math import isfinite
 from typing import Any
@@ -88,6 +89,9 @@ _PREDICT_FLOOR = min(PER_LABEL_FLOOR.values()) - 0.1
 # GLiNER drops text past its word-token limit, so long text is split into overlapping windows.
 _MAX_TOKENS = _max_tokens()
 _WINDOW = max(64, _MAX_TOKENS - 64)  # headroom under the hard limit
+# Limits of one batch in detect_gliner_many.
+_BATCH_SIZE = 8
+_BATCH_TOKENS = 512
 _OVERLAP = 64  # >= longest expected entity, so boundary-straddling spans survive
 
 
@@ -158,17 +162,66 @@ def detect_gliner(text: str, score_threshold: float = 0.0) -> list[Span]:
         return []
     if _model is None:
         raise RuntimeError("GLiNER model not loaded; load_semantic_backend() selects and loads it")
-    n = len(text)
-    # Run each window, shift spans back to absolute offsets, dedupe overlaps
-    # (same span+label) keeping the max score.
-    best: dict[tuple[int, int, str], float] = {}
     with _infer_lock:
-        for offset, sub in _windows(text):
-            for ent in _predict_window(sub):
-                key = (offset + int(ent["start"]), offset + int(ent["end"]), ent["label"])
-                score = float(ent["score"])
-                if score > best.get(key, -1.0):
-                    best[key] = score
+        predictions = [(offset, _predict_window(sub)) for offset, sub in _windows(text)]
+    return _to_spans(text, predictions, score_threshold)
+
+
+def _batches(texts: list[str]) -> list[list[int]]:
+    """Group texts of similar length. A batch is padded to its longest text, so
+    mixing a long one with short ones would cost more than it saves."""
+    lengths = [sum(1 for _ in _splitter()(text)) for text in texts]
+    batches: list[list[int]] = []
+    for index in sorted(range(len(texts)), key=lengths.__getitem__):
+        fits = batches and lengths[index] * (len(batches[-1]) + 1) <= _BATCH_TOKENS
+        if fits and len(batches[-1]) < _BATCH_SIZE:
+            batches[-1].append(index)
+        else:
+            batches.append([index])
+    return batches
+
+
+def detect_gliner_many(texts: list[str], score_threshold: float = 0.0) -> list[list[Span]]:
+    """Same result as detect_gliner for each text, in fewer passes of the model."""
+    if _model is None:
+        raise RuntimeError("GLiNER model not loaded; load_semantic_backend() selects and loads it")
+    windows = [
+        (index, offset, sub)
+        for index, text in enumerate(texts)
+        if text
+        for offset, sub in _windows(text)
+    ]
+    predictions: list[list[tuple[int, list[Any]]]] = [[] for _ in texts]
+    for batch in _batches([sub for _, _, sub in windows]):
+        with _infer_lock:
+            answers = _model.inference(
+                [windows[i][2] for i in batch],
+                _LABELS,
+                threshold=max(0.0, _PREDICT_FLOOR),
+                batch_size=len(batch),
+            )
+        for i, entities in zip(batch, answers, strict=True):
+            index, offset, _ = windows[i]
+            predictions[index].append((offset, entities))
+    return [
+        _to_spans(text, found, score_threshold)
+        for text, found in zip(texts, predictions, strict=True)
+    ]
+
+
+def _to_spans(
+    text: str, predictions: Iterable[tuple[int, list[Any]]], score_threshold: float
+) -> list[Span]:
+    n = len(text)
+    # Shift spans back to absolute offsets, dedupe overlaps (same span+label)
+    # keeping the max score.
+    best: dict[tuple[int, int, str], float] = {}
+    for offset, entities in predictions:
+        for ent in entities:
+            key = (offset + int(ent["start"]), offset + int(ent["end"]), ent["label"])
+            score = float(ent["score"])
+            if score > best.get(key, -1.0):
+                best[key] = score
 
     out: list[Span] = []
     for (start, end, label), score in best.items():
