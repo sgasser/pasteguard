@@ -198,7 +198,8 @@ export class PIIDetector {
     const analyzeEndpoint = `${this.detectorUrl}/analyze`;
 
     const request: AnalyzeRequest = {
-      text,
+      // The detector fails on half of an emoji; U+FFFD has the same length, so offsets still fit.
+      text: text.toWellFormed(),
       phone_regions: this.phoneRegions,
       entities: this.entityTypes,
       score_threshold: this.scoreThreshold,
