@@ -143,6 +143,28 @@ describe("POST /openai/v1/responses", () => {
     );
   });
 
+  test("drops the folder and git remotes that Codex sends in its turn metadata", async () => {
+    let upstream: Request | undefined;
+    globalThis.fetch = (async (target: string | URL | Request, init?: RequestInit) => {
+      upstream = target instanceof Request ? target : new Request(target, init);
+      return Response.json({ output: [] });
+    }) as typeof fetch;
+
+    await app.request("/openai/v1/responses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "gpt-5.5",
+        input: "hi",
+        client_metadata: { "x-codex-turn-metadata": '{"turn_id":"t1","workspaces":{"/work":{}}}' },
+      }),
+    });
+
+    expect(await upstream?.json()).toMatchObject({
+      client_metadata: { "x-codex-turn-metadata": '{"turn_id":"t1"}' },
+    });
+  });
+
   test("restores placeholders split across SSE events", async () => {
     const email = "stream@example.com";
     const input = `Email ${email}`;

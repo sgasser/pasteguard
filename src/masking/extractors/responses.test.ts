@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type ResponsesRequest, responsesExtractor } from "./responses";
+import { dropCodexWorkspaces, type ResponsesRequest, responsesExtractor } from "./responses";
 
 describe("Responses Text Extractor", () => {
   test("infers roles for instructions, messages, tools, and MCP items", () => {
@@ -154,23 +154,22 @@ describe("Responses Text Extractor", () => {
     expect(JSON.stringify(masked)).not.toContain("ivan:secret");
   });
 
-  test("scans the turn metadata of Codex, which holds the folder and git remotes", () => {
-    const metadata = JSON.stringify({
-      session_id: "s1",
-      workspaces: {
-        "/home/jane/app": {
-          associated_remote_urls: { origin: "git@git.example.com:acme/app.git" },
-        },
-      },
-    });
+  test.each([
+    [
+      '{"turn_started_at_unix_ms":1798472175502,"workspaces":{"/work/jane":{}}}',
+      { session_id: "s1", "x-codex-turn-metadata": '{"turn_started_at_unix_ms":1798472175502}' },
+    ],
+    ["folder /work/jane", { session_id: "s1" }],
+  ])("drops the folder and git remotes from Codex turn metadata %p", (metadata, expected) => {
     const request = {
-      model: "gpt-5",
       input: "hi",
       client_metadata: { session_id: "s1", "x-codex-turn-metadata": metadata },
-    } as ResponsesRequest;
-    const spans = responsesExtractor
-      .extractTexts(request)
-      .filter((span) => span.path.startsWith("client_metadata"));
-    expect(spans.map((span) => span.text)).toEqual([metadata]);
+    };
+    expect(dropCodexWorkspaces(request)).toEqual({ input: "hi", client_metadata: expected });
+  });
+
+  test("leaves a request without Codex turn metadata unchanged", () => {
+    const request = { input: "hi", client_metadata: { session_id: "s1" } };
+    expect(dropCodexWorkspaces(request)).toBe(request);
   });
 });
