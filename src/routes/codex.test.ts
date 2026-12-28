@@ -81,7 +81,12 @@ describe("Codex proxy", () => {
 
     const res = await app.request("/codex/responses", {
       method: "POST",
-      body: JSON.stringify({ model: "gpt-5.5", input: "Reply ok", stream: true }),
+      body: JSON.stringify({
+        model: "gpt-5.5",
+        input: "Reply ok",
+        stream: true,
+        client_metadata: { "x-codex-turn-metadata": '{"turn_id":"t1","workspaces":{"/work":{}}}' },
+      }),
       headers: {
         Authorization: "Bearer chatgpt-token",
         "Content-Type": "application/json",
@@ -99,6 +104,7 @@ describe("Codex proxy", () => {
       model: "gpt-5.5",
       input: "Reply ok",
       stream: true,
+      client_metadata: { "x-codex-turn-metadata": '{"turn_id":"t1"}' },
     });
     expect(mockLogRequest).toHaveBeenCalled();
   });

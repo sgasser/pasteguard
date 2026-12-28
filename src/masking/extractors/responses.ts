@@ -11,6 +11,8 @@ export type ResponsesRequest = {
 
 export type ResponsesResponse = Record<string, unknown>;
 
+const CODEX_METADATA_KEY = "x-codex-turn-metadata";
+
 const TEXT_KEYS = new Set([
   "arguments",
   // Tool-call payloads replayed in the input history carry free text too:
@@ -35,8 +37,6 @@ const TEXT_KEYS = new Set([
   "stderr",
   "stdout",
   "text",
-  // Codex: JSON with the folder and the git remotes of the project
-  "x-codex-turn-metadata",
 ]);
 
 interface LocatedString {
@@ -175,6 +175,22 @@ export function restoreSerializedFunctionCallArguments(
     const restored = formatValue ? formatValue(original) : original;
     return JSON.stringify(restored).slice(1, -1);
   });
+}
+
+/** Drops the folder and git remotes that Codex adds to its turn metadata inside a git repository. */
+export function dropCodexWorkspaces(request: ResponsesRequest): ResponsesRequest {
+  const { client_metadata } = request;
+  if (!isRecord(client_metadata)) return request;
+  const { [CODEX_METADATA_KEY]: turnMetadata, ...metadata } = client_metadata;
+  if (typeof turnMetadata !== "string") return request;
+
+  try {
+    const { workspaces: _, ...rest } = JSON.parse(turnMetadata);
+    metadata[CODEX_METADATA_KEY] = JSON.stringify(rest);
+  } catch {
+    // Metadata that is not JSON stays out, because its content is unknown.
+  }
+  return { ...request, client_metadata: metadata };
 }
 
 /** Appends to `instructions`; a value that is not text stays unchanged. */

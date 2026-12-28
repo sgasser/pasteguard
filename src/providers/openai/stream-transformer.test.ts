@@ -844,4 +844,78 @@ describe("createUnmaskingStream", () => {
       events.some((event) => String(event.choices[0]?.delta.content ?? "").includes("hello")),
     ).toBe(true);
   });
+
+  test("sends the held back end of each choice before its finish_reason", async () => {
+    const chunks = [
+      createSSEEvent({
+        choices: [
+          { index: 0, delta: { content: "one [" }, finish_reason: null },
+          { index: 1, delta: { content: "two [[PER" }, finish_reason: null },
+        ],
+      }),
+      createSSEEvent({
+        choices: [
+          { index: 0, delta: {}, finish_reason: "stop" },
+          { index: 1, delta: { content: "SON" }, finish_reason: "length" },
+        ],
+      }),
+      "data: [DONE]\n\n",
+    ];
+
+    const output = await consumeStream(
+      createUnmaskingStream(createSSEStream(chunks), createMaskingContext(), defaultConfig),
+    );
+    const events = parseJsonEvents(output);
+
+    expect(events).toHaveLength(2);
+    expect(events[1].choices.map((choice) => [choice.delta.content, choice.finish_reason])).toEqual(
+      [
+        ["[", "stop"],
+        ["[[PERSON", "length"],
+      ],
+    );
+  });
+
+  test("keeps the logprobs of an event whose text is held back", async () => {
+    const logprobs = { content: [{ token: "[", logprob: -0.1 }] };
+    const chunks = [
+      createSSEEvent({
+        choices: [{ index: 0, delta: { content: "[" }, logprobs, finish_reason: null }],
+      }),
+      createSSEEvent({ choices: [{ index: 0, delta: { content: "x]" }, finish_reason: "stop" }] }),
+    ];
+
+    const output = await consumeStream(
+      createUnmaskingStream(createSSEStream(chunks), createMaskingContext(), defaultConfig),
+    );
+    const choices = parseJsonEvents(output).flatMap((event) => event.choices);
+
+    expect(choices[0].logprobs).toEqual(logprobs);
+    expect(choices.map((choice) => choice.delta.content).join("")).toBe("[x]");
+  });
+
+  test.each([
+    ["stop", ""],
+    [null, "data: [DONE]\n\n"],
+  ])("restores deprecated function_call arguments (finish_reason %p)", async (finish, end) => {
+    const context = createMaskingContext();
+    context.mapping["[[PERSON_1]]"] = 'Ann "A" Lee';
+    const event = (argumentsFragment: string, finish_reason: string | null = null) =>
+      createSSEEvent({
+        choices: [
+          { index: 0, delta: { function_call: { arguments: argumentsFragment } }, finish_reason },
+        ],
+      });
+    const chunks = [event('{"to":"[[PERS'), event('ON_1]]","x":"['), event("", finish), end];
+
+    const output = await consumeStream(
+      createUnmaskingStream(createSSEStream(chunks), context, defaultConfig),
+    );
+    const deltas = parseJsonEvents(output).flatMap((parsed) => parsed.choices.map((c) => c.delta));
+
+    expect(
+      deltas.map((delta) => (delta.function_call as { arguments: string }).arguments).join(""),
+    ).toBe('{"to":"Ann \\"A\\" Lee","x":"[');
+    expect(deltas.some((delta) => "tool_calls" in delta)).toBe(false);
+  });
 });

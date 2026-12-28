@@ -15,6 +15,9 @@ const SYNTHETIC_EVENT_METADATA_KEYS = [
   "service_tier",
 ] as const;
 
+// The deprecated function_call shares the tool-call channels under an index no tool call uses.
+const FUNCTION_CALL_INDEX = -1;
+
 interface ToolArgumentChannel {
   choiceIndex: number;
   toolCallIndex: number;
@@ -29,30 +32,6 @@ interface FlushedArgumentChannel {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
-}
-
-/**
- * Whether an event carries something for the client besides its text: tool
- * calls, role, finish_reason, usage, a function call or extra choices. Such
- * events must go out even while their text part is still buffered.
- */
-function hasForwardablePayload(event: Record<string, unknown>): boolean {
-  if (isRecord(event.usage) && Object.keys(event.usage).length > 0) return true;
-  if (!Array.isArray(event.choices)) return false;
-  if (event.choices.length > 1) return true;
-
-  return event.choices.some((choiceValue) => {
-    if (!isRecord(choiceValue)) return false;
-    if (choiceValue.finish_reason !== null && choiceValue.finish_reason !== undefined) return true;
-
-    const delta = choiceValue.delta;
-    if (!isRecord(delta)) return false;
-    if (typeof delta.role === "string" && delta.role !== "") return true;
-    if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) return true;
-    if (isRecord(delta.function_call) && Object.keys(delta.function_call).length > 0) return true;
-
-    return false;
-  });
 }
 
 function getSyntheticEventMetadata(event: Record<string, unknown>): EventMetadata {
@@ -147,46 +126,60 @@ export function createUnmaskingStream(
       const choiceIndex = choiceValue.index;
       const finishing =
         choiceValue.finish_reason !== null && choiceValue.finish_reason !== undefined;
-      let toolCalls = Array.isArray(choiceValue.delta.tool_calls)
-        ? choiceValue.delta.tool_calls.map((toolCallValue) => {
-            if (
-              !isRecord(toolCallValue) ||
-              typeof toolCallValue.index !== "number" ||
-              !isRecord(toolCallValue.function) ||
-              typeof toolCallValue.function.arguments !== "string"
-            ) {
-              return toolCallValue;
-            }
+      const { tool_calls, function_call } = choiceValue.delta;
+      let calls: unknown[] = [
+        ...(Array.isArray(tool_calls) ? tool_calls : []),
+        ...(isRecord(function_call)
+          ? [{ index: FUNCTION_CALL_INDEX, function: function_call }]
+          : []),
+      ].map((toolCallValue) => {
+        if (
+          !isRecord(toolCallValue) ||
+          typeof toolCallValue.index !== "number" ||
+          !isRecord(toolCallValue.function) ||
+          typeof toolCallValue.function.arguments !== "string"
+        ) {
+          return toolCallValue;
+        }
 
-            restoredArguments = true;
-            const channel = getArgumentChannel(choiceIndex, toolCallValue.index, metadata);
-            let restored = channel.restorer.restoreChunk(toolCallValue.function.arguments);
-            if (finishing) restored += channel.restorer.flush();
+        restoredArguments = true;
+        const channel = getArgumentChannel(choiceIndex, toolCallValue.index, metadata);
+        let restored = channel.restorer.restoreChunk(toolCallValue.function.arguments);
+        if (finishing) restored += channel.restorer.flush();
 
-            return {
-              ...toolCallValue,
-              function: { ...toolCallValue.function, arguments: restored },
-            };
-          })
-        : undefined;
+        return {
+          ...toolCallValue,
+          function: { ...toolCallValue.function, arguments: restored },
+        };
+      });
 
       if (finishing) {
         const flushedChannels = takeFlushedArgumentChannels(choiceIndex);
         if (flushedChannels.length > 0) {
           restoredArguments = true;
-          toolCalls = mergeFlushedArguments(toolCalls ?? [], flushedChannels);
+          calls = mergeFlushedArguments(calls, flushedChannels);
         }
       }
 
-      if (!toolCalls) return choiceValue;
+      if (calls.length === 0) return choiceValue;
 
       return {
         ...choiceValue,
-        delta: { ...choiceValue.delta, tool_calls: toolCalls },
+        delta: { ...choiceValue.delta, ...toCallFields(calls) },
       };
     });
 
     return restoredArguments;
+  }
+
+  function toCallFields(calls: unknown[]): Record<string, unknown> {
+    const isFunctionCall = (call: unknown) => isRecord(call) && call.index === FUNCTION_CALL_INDEX;
+    const functionCall = calls.find(isFunctionCall) as Record<string, unknown> | undefined;
+    const toolCalls = calls.filter((call) => !isFunctionCall(call));
+    return {
+      ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+      ...(functionCall ? { function_call: functionCall.function } : {}),
+    };
   }
 
   function takeFlushedArgumentChannels(choiceIndex?: number): FlushedArgumentChannel[] {
@@ -249,14 +242,9 @@ export function createUnmaskingStream(
             choices: [
               {
                 index: channel.choiceIndex,
-                delta: {
-                  tool_calls: [
-                    {
-                      index: channel.toolCallIndex,
-                      function: { arguments: text },
-                    },
-                  ],
-                },
+                delta: toCallFields([
+                  { index: channel.toolCallIndex, function: { arguments: text } },
+                ]),
                 finish_reason: null,
               },
             ],
@@ -285,12 +273,10 @@ export function createUnmaskingStream(
         }
       }
 
-      // Restores the text content of every choice in place. `kept` is false when
-      // all restored text is still held in a buffer, so the event carries nothing.
-      function restoreContent(event: Record<string, unknown>): { touched: boolean; kept: boolean } {
+      // Restores the text content of every choice in place and reports whether it changed the event.
+      function restoreContent(event: Record<string, unknown>): boolean {
         let touched = false;
-        let kept = false;
-        if (!Array.isArray(event.choices)) return { touched, kept };
+        if (!Array.isArray(event.choices)) return touched;
 
         event.choices.forEach((choice: unknown, position: number) => {
           if (!isRecord(choice) || !isRecord(choice.delta)) return;
@@ -298,10 +284,8 @@ export function createUnmaskingStream(
           const choiceIndex = typeof choice.index === "number" ? choice.index : position;
 
           if (typeof content === "string" && content !== "") {
-            const text = getContentRestorer(choiceIndex).restoreChunk(content);
-            choice.delta.content = text;
+            choice.delta.content = getContentRestorer(choiceIndex).restoreChunk(content);
             touched = true;
-            kept ||= text !== "";
           } else if (Array.isArray(content)) {
             const restorer = getContentRestorer(choiceIndex);
             const processedContent = content.flatMap((part: OpenAIContentPart) => {
@@ -320,11 +304,18 @@ export function createUnmaskingStream(
 
             choice.delta.content = processedContent;
             touched = true;
-            kept ||= processedContent.length > 0;
           }
+
+          if (choice.finish_reason === null || choice.finish_reason === undefined) return;
+          const tail = contentRestorers.get(choiceIndex)?.flush();
+          if (!tail) return;
+          choice.delta.content = Array.isArray(choice.delta.content)
+            ? [...choice.delta.content, { type: "text", text: tail }]
+            : `${choice.delta.content ?? ""}${tail}`;
+          touched = true;
         });
 
-        return { touched, kept };
+        return touched;
       }
 
       function processLine(line: string) {
@@ -348,14 +339,9 @@ export function createUnmaskingStream(
           try {
             const parsed = JSON.parse(data);
             const hasRestoredToolArguments = isRecord(parsed) && restoreToolArguments(parsed);
-            const { touched, kept } = isRecord(parsed)
-              ? restoreContent(parsed)
-              : { touched: false, kept: false };
+            const hasRestoredContent = isRecord(parsed) && restoreContent(parsed);
 
-            if (touched) {
-              if (kept || hasRestoredToolArguments || hasForwardablePayload(parsed))
-                enqueueEvent(parsed);
-            } else if (hasRestoredToolArguments) {
+            if (hasRestoredContent || hasRestoredToolArguments) {
               enqueueEvent(parsed);
             } else {
               controller.enqueue(encoder.encode(`data: ${data}\n\n`));
