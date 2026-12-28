@@ -1,12 +1,8 @@
 import type { MaskingConfig } from "../../config";
 import type { PlaceholderContext } from "../../masking/context";
-import {
-  isResponsesFunctionCallArguments,
-  type ResponsesResponse,
-  responsesExtractor,
-  restoreSerializedFunctionCallArguments,
-} from "../../masking/extractors/responses";
+import { responsesExtractor } from "../../masking/extractors/responses";
 import { createRestoreFormatter } from "../../masking/restore-policy";
+import { restoreResponse } from "../../masking/restorer";
 import { StreamRestorer } from "../../masking/stream-restorer";
 
 interface ArgumentStreamState {
@@ -61,17 +57,6 @@ export function createResponsesUnmaskingStream(
       config: maskingConfig,
       formatValue: jsonStringFormatter,
     });
-  }
-
-  function restoreCompleteArguments(text: string): string {
-    let result = text;
-    if (piiContext) {
-      result = restoreSerializedFunctionCallArguments(result, piiContext, restoreFormatter);
-    }
-    if (secretsContext) {
-      result = restoreSerializedFunctionCallArguments(result, secretsContext, restoreFormatter);
-    }
-    return result;
   }
 
   function releaseArgument(key: string | undefined): void {
@@ -166,22 +151,18 @@ export function createResponsesUnmaskingStream(
 
   function unmaskPayload(payload: Record<string, unknown>): Record<string, unknown> {
     releaseArgumentsBefore(payload);
-    const result = payload as ResponsesResponse;
-    const spans = responsesExtractor.extractTexts(result);
-
-    if (spans.length === 0) {
-      return result;
+    // Only a delta continues in the next event; every other field arrives complete.
+    if ("delta" in payload) {
+      const spans = responsesExtractor.extractTexts({ delta: payload.delta });
+      return responsesExtractor.applyMasked(
+        payload,
+        spans.map((span) => ({ ...span, maskedText: textRestorer.restoreChunk(span.text) })),
+      );
     }
-
-    return responsesExtractor.applyMasked(
-      result,
-      spans.map((span) => ({
-        ...span,
-        maskedText: isResponsesFunctionCallArguments(result, span.path)
-          ? restoreCompleteArguments(span.text)
-          : textRestorer.restoreChunk(span.text),
-      })),
-    );
+    return restoreResponse(payload, responsesExtractor, maskingConfig, {
+      piiContext,
+      secretsContext,
+    });
   }
 
   function processLine(line: string): string {

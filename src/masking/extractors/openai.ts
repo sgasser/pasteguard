@@ -49,26 +49,30 @@ function unmaskToolCalls(
       return toolCall;
     }
 
-    const functionCall = toolCall.function;
-    if (
-      typeof functionCall !== "object" ||
-      functionCall === null ||
-      !("arguments" in functionCall) ||
-      typeof functionCall.arguments !== "string"
-    ) {
-      return toolCall;
-    }
-
-    return {
-      ...toolCall,
-      function: {
-        ...functionCall,
-        arguments: restorePlaceholders(functionCall.arguments, context, (original) =>
-          JSON.stringify(formatValue ? formatValue(original) : original).slice(1, -1),
-        ),
-      },
-    };
+    return { ...toolCall, function: unmaskFunctionCall(toolCall.function, context, formatValue) };
   });
+}
+
+function unmaskFunctionCall(
+  functionCall: unknown,
+  context: PlaceholderContext,
+  formatValue?: (original: string) => string,
+): unknown {
+  if (
+    typeof functionCall !== "object" ||
+    functionCall === null ||
+    !("arguments" in functionCall) ||
+    typeof functionCall.arguments !== "string"
+  ) {
+    return functionCall;
+  }
+
+  return {
+    ...functionCall,
+    arguments: restorePlaceholders(functionCall.arguments, context, (original) =>
+      JSON.stringify(formatValue ? formatValue(original) : original).slice(1, -1),
+    ),
+  };
 }
 
 interface KnownValueReplacement {
@@ -90,12 +94,13 @@ function knownValueReplacements(
   for (const context of contexts) {
     if (!context) continue;
     for (const [placeholder, original] of Object.entries(context.mapping)) {
-      if (original.length === 0 || originals.has(original)) continue;
-      originals.add(original);
-      replacements.push({
-        original,
-        serializedPlaceholder: JSON.stringify(placeholder).slice(1, -1),
-      });
+      const serializedPlaceholder = JSON.stringify(placeholder).slice(1, -1);
+      // A placeholder stands for itself, so a value inside its name, such as a type, stays untouched.
+      for (const value of [original, placeholder]) {
+        if (value.length === 0 || originals.has(value)) continue;
+        originals.add(value);
+        replacements.push({ original: value, serializedPlaceholder });
+      }
     }
   }
 
@@ -354,7 +359,7 @@ function decodeSafeStringToken(token: string): string {
     }
     const code = token[index + 1] === "u" ? hex4At(index + 2) : undefined;
     if (code === undefined) {
-      decoded += token.slice(index, index + 2);
+      decoded += token.slice(index, Math.min(index + 2, contentEnd));
       index += 2;
       continue;
     }
@@ -392,7 +397,11 @@ function decodeSafeUnicodeEscapes(serialized: string): string {
       continue;
     }
     const end = findJsonStringEnd(serialized, index);
-    if (end === -1) break;
+    if (end === -1) {
+      // Arguments cut off inside a string still hide a secret behind an escape.
+      const decoded = decodeSafeStringToken(`${serialized.slice(index)}"`).slice(0, -1);
+      return parts.join("") + serialized.slice(copyFrom, index) + decoded;
+    }
     const token = serialized.slice(index, end + 1);
     const decoded = decodeSafeStringToken(token);
     if (decoded !== token) {
@@ -469,40 +478,47 @@ export function remaskOpenAIToolCallArguments(
 
   if (replacements.length === 0) return request;
 
+  const remaskCall = (functionCall: unknown): unknown => {
+    if (
+      typeof functionCall !== "object" ||
+      functionCall === null ||
+      !("arguments" in functionCall) ||
+      typeof functionCall.arguments !== "string"
+    ) {
+      return functionCall;
+    }
+    const remasked = remaskSerializedJsonValues(functionCall.arguments, replacements);
+    return remasked === functionCall.arguments
+      ? functionCall
+      : { ...functionCall, arguments: remasked };
+  };
+
   let requestChanged = false;
   const messages = request.messages.map((message) => {
-    if (message.role !== "assistant" || !Array.isArray(message.tool_calls)) return message;
+    if (message.role !== "assistant") return message;
 
     let messageChanged = false;
-    const toolCalls = message.tool_calls.map((toolCall) => {
-      if (typeof toolCall !== "object" || toolCall === null || !("function" in toolCall)) {
-        return toolCall;
-      }
-
-      const functionCall = toolCall.function;
-      if (
-        typeof functionCall !== "object" ||
-        functionCall === null ||
-        !("arguments" in functionCall) ||
-        typeof functionCall.arguments !== "string"
-      ) {
-        return toolCall;
-      }
-
-      const remasked = remaskSerializedJsonValues(functionCall.arguments, replacements);
-
-      if (remasked === functionCall.arguments) return toolCall;
-
-      messageChanged = true;
-      return {
-        ...toolCall,
-        function: { ...functionCall, arguments: remasked },
-      };
-    });
+    const toolCalls = Array.isArray(message.tool_calls)
+      ? message.tool_calls.map((toolCall) => {
+          if (typeof toolCall !== "object" || toolCall === null || !("function" in toolCall)) {
+            return toolCall;
+          }
+          const remasked = remaskCall(toolCall.function);
+          if (remasked === toolCall.function) return toolCall;
+          messageChanged = true;
+          return { ...toolCall, function: remasked };
+        })
+      : undefined;
+    const functionCall = remaskCall(message.function_call);
+    if (functionCall !== message.function_call) messageChanged = true;
 
     if (!messageChanged) return message;
     requestChanged = true;
-    return { ...message, tool_calls: toolCalls };
+    return {
+      ...message,
+      ...(toolCalls ? { tool_calls: toolCalls } : {}),
+      ...(functionCall ? { function_call: functionCall } : {}),
+    };
   });
 
   return requestChanged ? { ...request, messages } : request;
@@ -696,6 +712,15 @@ export const openaiExtractor: RequestExtractor<OpenAIRequest, OpenAIResponse> = 
             content: unmaskContent(choice.message.content, context, formatValue),
             ...(Array.isArray(toolCalls)
               ? { tool_calls: unmaskToolCalls(toolCalls, context, formatValue) }
+              : {}),
+            ...(choice.message.function_call
+              ? {
+                  function_call: unmaskFunctionCall(
+                    choice.message.function_call,
+                    context,
+                    formatValue,
+                  ),
+                }
               : {}),
           },
         };

@@ -327,8 +327,10 @@ export class PIIDetector {
     const detectorSpans = config.pii_detection.enabled
       ? spans.filter((span) => span.text && inRoles(span, scanRoles))
       : [];
-    const detected = await this.detectPIIMany(detectorSpans.map((span) => span.text));
-    const detectedBySpan = new Map(detectorSpans.map((span, i) => [span, detected[i]]));
+    // Traces repeat the same names and attribute values in every span; ask the detector once per text.
+    const texts = [...new Set(detectorSpans.map((span) => span.text))];
+    const detected = await this.detectPIIMany(texts);
+    const detectedByText = new Map(texts.map((text, i) => [text, detected[i]]));
 
     const spanEntities: PIIEntity[][] = [];
     for (const span of spans) {
@@ -348,7 +350,7 @@ export class PIIDetector {
       const denylistedEntities = inDenylistRoles
         ? findDenylistedEntities(span.text, denylist, knownPlaceholders)
         : [];
-      const detectedEntities = detectedBySpan.get(span) ?? [];
+      const detectedEntities = (inScanRoles && detectedByText.get(span.text)) || [];
       const uncoveredEntities = subtractPlaceholderOverlaps(
         span.text,
         detectedEntities,

@@ -181,6 +181,25 @@ describe("PIIDetector", () => {
       expect(maxInFlight).toBe(1);
     });
 
+    test("asks the detector once for a text that repeats in the request", async () => {
+      const entity = { entity_type: "PERSON", start: 0, end: 4, score: 0.9 };
+      const analyzeRequests = mockDetector({ Anna: [entity] });
+      const spans: TextSpan[] = ["Anna", "GET /users", "Anna", "GET /users"].map(
+        (text, messageIndex) => ({
+          text,
+          path: `${messageIndex}`,
+          messageIndex,
+          partIndex: 0,
+          alwaysScan: true,
+        }),
+      );
+
+      const result = await new PIIDetector().analyzeRequest(spans, spanExtractor);
+
+      expect(analyzeRequests).toHaveLength(2);
+      expect(result.spanEntities).toEqual([[entity], [], [entity], []]);
+    });
+
     test("honors explicit scan_roles override", async () => {
       const config = getConfig();
       const previousScanRoles = config.pii_detection.scan_roles;

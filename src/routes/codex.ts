@@ -11,6 +11,7 @@ import {
   appendResponsesInstructions,
   type ResponsesRequest as CodexResponsesRequest,
   type ResponsesResponse as CodexResponsesResponse,
+  dropCodexWorkspaces,
   responsesExtractor,
 } from "../masking/extractors/responses";
 import { addPlaceholderInstruction } from "../masking/placeholder-instruction";
@@ -64,7 +65,7 @@ codexRoutes.post(
   }),
   async (c) => {
     const startTime = Date.now();
-    const request = c.req.valid("json") as CodexResponsesRequest;
+    const request = dropCodexWorkspaces(c.req.valid("json") as CodexResponsesRequest);
     const config = getConfig();
 
     let privacy: PrivacyPipelineResult<CodexResponsesRequest>;
