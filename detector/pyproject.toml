@@ -12,10 +12,10 @@ dependencies = [
     "fastapi>=0.110",
     "uvicorn>=0.29",
     "pydantic>=2",
-    "gliner>=0.2.30,<0.3",
-    "huggingface-hub>=1,<2",
+    "gliner>=0.2.31,<0.3",
+    "huggingface-hub>=2.4,<3",
     "torch>=2.6",
-    "transformers[sentencepiece]>=5.10.0,<5.23",
+    "transformers[sentencepiece]>=5.25.0,<5.28",
     "python-stdnum>=1.20",
     "phonenumbers>=8.13",
 ]
