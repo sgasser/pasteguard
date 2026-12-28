@@ -209,6 +209,56 @@ describe("Codex proxy", () => {
     );
   });
 
+  test.each([
+    ["the detector finds nothing there", undefined],
+    ["the detector finds only a part there", "80336 München"],
+  ])("masks a known address in earlier tool calls when %s", async (_, found) => {
+    const address = "Goethestraße 7a, 80336 München";
+    const said = `Karl wohnt in der ${address}`;
+    const input = `search Karl ${address}`;
+    const args = JSON.stringify({ q: `Karl ${address}` });
+    const hits = (text: string, value?: string) =>
+      value
+        ? [
+            {
+              entity_type: "LOCATION",
+              start: text.indexOf(value),
+              end: text.indexOf(value) + value.length,
+              score: 0.9,
+            },
+          ]
+        : [];
+    const spanEntities = [hits(said, address), hits(input, found), hits(args, found)];
+    mockAnalyzeRequest.mockResolvedValueOnce({
+      hasPII: true,
+      spanEntities,
+      allEntities: spanEntities.flat(),
+      scanTimeMs: 1,
+    });
+    let upstreamBody: { input: Array<Record<string, unknown>> } | undefined;
+    globalThis.fetch = (async (_target: string | URL | Request, init?: RequestInit) => {
+      upstreamBody = JSON.parse(String(init?.body));
+      return Response.json({ id: "resp_1", output: [] });
+    }) as typeof fetch;
+
+    const response = await app.request("/codex/responses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "gpt-5.5",
+        input: [
+          { type: "message", role: "user", content: [{ type: "input_text", text: said }] },
+          { type: "custom_tool_call", call_id: "c1", name: "exec", input },
+          { type: "function_call", call_id: "c2", name: "search", arguments: args },
+        ],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(upstreamBody?.input[1].input).toBe("search Karl [[LOCATION_1]]");
+    expect(upstreamBody?.input[2].arguments).toBe('{"q":"Karl [[LOCATION_1]]"}');
+  });
+
   test("masks and logs Codex MCP output fields", async () => {
     const calls: CapturedRequest[] = [];
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {

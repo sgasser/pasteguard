@@ -248,7 +248,8 @@ async function callOpenAIResponses(
   return response;
 }
 
-function remaskKnownValues(
+/** Masks values found elsewhere in the request also where the detector did not find them. */
+export function remaskKnownValues(
   request: ResponsesRequest,
   ...contexts: Array<PlaceholderContext | undefined>
 ): ResponsesRequest {
