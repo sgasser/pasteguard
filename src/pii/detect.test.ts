@@ -579,6 +579,21 @@ describe("PIIDetector", () => {
       expect(entities).toHaveLength(0);
     });
 
+    test("finds a value next to a cut-off emoji at its offsets in the original text", async () => {
+      // Like the real detector, whose tokenizer rejects half of a surrogate pair.
+      globalThis.fetch = mock(async (_url: string | URL | Request, init?: RequestInit) => {
+        const { text } = JSON.parse(init?.body as string);
+        if (!text.isWellFormed()) return new Response("Internal Server Error", { status: 500 });
+        const start = text.indexOf("ada@example.com");
+        return Response.json([{ entity_type: "EMAIL_ADDRESS", start, end: start + 15, score: 1 }]);
+      }) as unknown as typeof fetch;
+      const text = "\u{1f600} \ud83dada@example.com \udc4d";
+
+      const [entity] = await new PIIDetector().detectPII(text);
+
+      expect(text.slice(entity.start, entity.end)).toBe("ada@example.com");
+    });
+
     test("sends configured phone regions to the detector", async () => {
       const config = getConfig();
       const previousPhoneRegions = config.pii_detection.phone_regions;
@@ -653,6 +668,15 @@ describe("PIIDetector", () => {
 
       expect(requests.map((r) => r.path)).toEqual(["/analyze/many", "/analyze", "/analyze"]);
       expect(result).toEqual([[person(1)], [person(2)]]);
+    });
+
+    test("accepts a cut-off emoji in a group", async () => {
+      const requests = recordDetector(answerAll);
+
+      const result = await new PIIDetector().detectPIIMany(["party \ud83d", "bb"]);
+
+      expect(requests).toEqual([{ path: "/analyze/many", texts: ["party \ufffd", "bb"] }]);
+      expect(result).toEqual([[person(7)], [person(2)]]);
     });
 
     test("fails when the detector reports an error or leaves out a text", async () => {

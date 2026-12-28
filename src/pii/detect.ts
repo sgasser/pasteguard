@@ -210,7 +210,8 @@ export class PIIDetector {
   }
 
   async detectPII(text: string): Promise<PIIEntity[]> {
-    const response = await this.post("/analyze", { text });
+    // The detector fails on half of an emoji; U+FFFD has the same length, so offsets still fit.
+    const response = await this.post("/analyze", { text: text.toWellFormed() });
     return (await response.json()) as PIIEntity[];
   }
 
@@ -225,7 +226,8 @@ export class PIIDetector {
 
   private async detectGroup(texts: string[]): Promise<PIIEntity[][]> {
     if (texts.length > 1) {
-      const response = await this.post("/analyze/many", { texts }, [404]);
+      const wellFormed = texts.map((text) => text.toWellFormed());
+      const response = await this.post("/analyze/many", { texts: wellFormed }, [404]);
       if (response.ok) {
         const results = (await response.json()) as PIIEntity[][];
         // A missing answer would let a text through unmasked.
