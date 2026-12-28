@@ -35,6 +35,8 @@ const TEXT_KEYS = new Set([
   "stderr",
   "stdout",
   "text",
+  // Codex: JSON with the folder and the git remotes of the project
+  "x-codex-turn-metadata",
 ]);
 
 interface LocatedString {
