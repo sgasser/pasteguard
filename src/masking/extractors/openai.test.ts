@@ -871,4 +871,15 @@ describe("OpenAI Text Extractor", () => {
     expect(result.messages[0].content).toBe("mail [[EMAIL_1]]");
     expect(toolCallArguments(result)).toBe('{"to":"[[EMAIL_2]]"}');
   });
+
+  test("decodes unicode escapes in arguments cut off inside a string", () => {
+    const request = toolCallRequest(String.raw`{"token":"sk-a\u0062c`);
+    const [span] = openaiExtractor.extractTexts(request);
+    expect(span.text).toBe('{"token":"sk-abc');
+
+    for (const cut of ["\\", String.raw`\u00`]) {
+      const cutOff = `{"token":"sk${cut}`;
+      expect(openaiExtractor.extractTexts(toolCallRequest(cutOff))[0].text).toBe(cutOff);
+    }
+  });
 });

@@ -354,7 +354,7 @@ function decodeSafeStringToken(token: string): string {
     }
     const code = token[index + 1] === "u" ? hex4At(index + 2) : undefined;
     if (code === undefined) {
-      decoded += token.slice(index, index + 2);
+      decoded += token.slice(index, Math.min(index + 2, contentEnd));
       index += 2;
       continue;
     }
@@ -392,7 +392,11 @@ function decodeSafeUnicodeEscapes(serialized: string): string {
       continue;
     }
     const end = findJsonStringEnd(serialized, index);
-    if (end === -1) break;
+    if (end === -1) {
+      // Arguments cut off inside a string still hide a secret behind an escape.
+      const decoded = decodeSafeStringToken(`${serialized.slice(index)}"`).slice(0, -1);
+      return parts.join("") + serialized.slice(copyFrom, index) + decoded;
+    }
     const token = serialized.slice(index, end + 1);
     const decoded = decodeSafeStringToken(token);
     if (decoded !== token) {
