@@ -658,23 +658,6 @@ describe("POST /api/mask with conversation_id", () => {
     ]);
   });
 
-  test("extends a short hit to the full value from an earlier request", async () => {
-    const address = "Goethestraße 7a, 80336 München";
-    const hit = (value: string) => ({
-      entity_type: "LOCATION",
-      start: address.indexOf(value),
-      end: address.indexOf(value) + value.length,
-      score: 0.9,
-    });
-    mockDetectPII.mockResolvedValueOnce([hit(address)]);
-    await mask({ text: address, conversation_id: "conv-1" });
-    mockDetectPII.mockResolvedValueOnce([hit("80336 München")]);
-    const second = await mask({ text: address, conversation_id: "conv-1" });
-
-    expect(second.masked).toBe("[[LOCATION_1]]");
-    expect(second.entities).toEqual([{ type: "LOCATION", placeholder: "[[LOCATION_1]]" }]);
-  });
-
   test("continues numbering for new values within a conversation", async () => {
     mockDetectPII.mockResolvedValueOnce([
       { entity_type: "PERSON", start: 0, end: 4, score: 0.9 },

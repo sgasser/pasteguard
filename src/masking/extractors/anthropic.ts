@@ -331,6 +331,7 @@ export const anthropicExtractor: RequestExtractor<AnthropicRequest, AnthropicRes
                 partIndex: partIdx,
                 nestedPartIndex: leafIdx,
                 role: "tool",
+                isToolInput: true,
               });
             });
           } else if (block.type === "tool_result") {

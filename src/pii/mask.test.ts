@@ -90,88 +90,58 @@ describe("maskRequest with PIIDetectionResult", () => {
   });
 });
 
-describe("known values around a hit", () => {
+describe("known values around a hit in a tool call", () => {
   const address = "Goethestraße 7a, 80336 München";
-  const hit = (text: string, value: string, entity_type = "LOCATION", score = 0.9): PIIEntity => {
+  const hit = (text: string, value: string, entity_type = "LOCATION"): PIIEntity => {
     const start = text.indexOf(value);
-    return { entity_type, start, end: start + value.length, score };
+    return { entity_type, start, end: start + value.length, score: 0.9 };
   };
-  /** Masks one user message per text and returns the masked texts. */
-  const maskTexts = (texts: string[], spanEntities: PIIEntity[][]) => {
+  /** Masks a tool call after user messages that are known values, and returns its argument. */
+  const maskArgument = (known: string[], argument: string, hits: PIIEntity[]) => {
     const { request, context } = maskRequest(
-      createRequest(texts.map((content) => ({ role: "user", content }))),
-      createPIIResultFromSpans(spanEntities),
+      createRequest([
+        ...known.map((content) => ({ role: "user" as const, content })),
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "1",
+              type: "function",
+              function: { name: "f", arguments: JSON.stringify({ q: argument }) },
+            },
+          ],
+        },
+      ]),
+      createPIIResultFromSpans([...known.map((value) => [hit(value, value)]), hits]),
       openaiExtractor,
     );
-    const masked = request.messages.map((message) => message.content as string);
-    expect(masked.map((text) => restorePlaceholders(text, context))).toEqual(texts);
-    return { masked, context };
+    const [call] = request.messages[known.length].tool_calls as [
+      { function: { arguments: string } },
+    ];
+    const masked = JSON.parse(call.function.arguments).q;
+    expect(restorePlaceholders(masked, context)).toBe(argument);
+    return masked;
   };
 
-  test("extends a short hit to the full value found in another text", () => {
-    const full = `wohnt in ${address}`;
-    const search = `Karl ${address}`;
-    const hits = [hit(full, address)];
-    const shortHits = [hit(search, "80336"), hit(search, "München", "PERSON")];
+  test("extends short hits to the full value", () => {
+    const text = `Karl ${address}`;
+    const hits = [hit(text, "80336"), hit(text, "München", "PERSON")];
 
-    expect(maskTexts([full, search], [hits, shortHits]).masked).toEqual([
-      "wohnt in [[LOCATION_1]]",
-      "Karl [[LOCATION_1]]",
-    ]);
-    // The full value counts too when it stands in a later text.
-    expect(maskTexts([search, full], [shortHits, hits]).masked).toEqual([
-      "Karl [[LOCATION_2]]",
-      "wohnt in [[LOCATION_2]]",
-    ]);
+    expect(maskArgument([address], text, hits)).toBe("Karl [[LOCATION_1]]");
   });
 
-  test("keeps the short value known for the tool-call remasking", () => {
-    const { context } = maskTexts(
-      [address, address],
-      [[hit(address, address)], [hit(address, "80336")]],
-    );
-
-    expect(Object.values(context.mapping)).toEqual([address, "80336"]);
-  });
-
-  test.each(["LOCATION", "PERSON"])(
-    "masks a %s hit and a known value that partly overlap as one",
-    (type) => {
-      const search = `Tann ${address}!`;
-      const { masked } = maskTexts(
-        [address, search],
-        [[hit(address, address)], [hit(search, "Tann Goethestraße", type)]],
-      );
-
-      expect(masked[1]).toMatch(/^\[\[[A-Z]+_\d\]\]!$/);
-    },
-  );
-
-  test("follows known values that overlap each other", () => {
-    const texts = ["Karl Tann", "Tann Weg 7", "Weg 7 Ulm", "bei Karl Tann Weg 7 Ulm."];
-    const { masked } = maskTexts(texts, [
-      [hit(texts[0], texts[0], "PERSON")],
-      [hit(texts[1], texts[1])],
-      [hit(texts[2], texts[2])],
-      [hit(texts[3], "Ulm")],
+  test("does not cut a known value that overlaps the full one", () => {
+    const text = `Karl Tann ${address}`;
+    const masked = maskArgument(["Karl Tann", `Tann ${address}`], text, [
+      hit(text, "80336 München"),
     ]);
 
-    expect(masked[3]).toMatch(/^bei \[\[LOCATION_\d\]\]\.$/);
-  });
-
-  test("leaves a known value alone in a text without a hit", () => {
-    const { masked } = maskTexts([address, address], [[hit(address, address)], []]);
-
-    expect(masked).toEqual(["[[LOCATION_1]]", address]);
+    expect(masked).toBe("Karl Tann Goethestraße 7a, [[LOCATION_3]]");
   });
 
   test("does not match a value that would start before the text", () => {
-    const { masked } = maskTexts(
-      ["Berg 7", "erg 7"],
-      [[hit("Berg 7", "Berg 7")], [hit("erg 7", "7")]],
-    );
-
-    expect(masked[1]).toBe("erg [[LOCATION_2]]");
+    expect(maskArgument(["Berg 7"], "erg 7", [hit("erg 7", "7")])).toBe("erg [[LOCATION_2]]");
   });
 });
 

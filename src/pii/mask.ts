@@ -32,7 +32,16 @@ export function mask(
   context?: PlaceholderContext,
 ): MaskResult {
   const spans: TextSpan[] = [{ text, path: "text", messageIndex: 0, partIndex: 0 }];
-  const result = maskSpansWithEntities(spans, [entities], context);
+  const perSpanData = [entities];
+
+  const result = maskSpans(
+    spans,
+    perSpanData,
+    (e) => e.entity_type,
+    generatePlaceholder,
+    resolveConflicts,
+    context,
+  );
 
   return {
     masked: result.maskedSpans[0]?.maskedText ?? text,
@@ -74,47 +83,57 @@ function maskSpansWithEntities(
   spanEntities: PIIEntity[][],
   existingContext?: PlaceholderContext,
 ): MaskSpansResult {
-  const maskResolved = (entities: PIIEntity[][], context?: PlaceholderContext) =>
-    maskSpans(
-      spans,
-      entities,
-      (e) => e.entity_type,
-      generatePlaceholder,
-      (resolved) => resolved,
-      context,
-    );
-
   const hits = spanEntities.map((entities) =>
     resolveConflicts(entities).sort((a, b) => a.start - b.start),
   );
+  const maskHits = (resolved: PIIEntity[][], context?: PlaceholderContext) =>
+    maskSpans(
+      spans,
+      resolved,
+      (e) => e.entity_type,
+      generatePlaceholder,
+      (entities) => entities,
+      context,
+    );
+
   // The first pass collects the known values, because the full value can stand in a later text.
-  const detected = maskResolved(hits, existingContext);
-  const extended = extendToKnownValues(spans, hits, detected.context);
-  return extended ? maskResolved(extended, detected.context) : detected;
+  const detected = maskHits(hits, existingContext);
+  if (!hits.some((entities, i) => entities.length > 0 && spans[i].isToolInput)) return detected;
+
+  const knownValues = indexByCharacterPair(Object.keys(detected.context.reverseMapping));
+  const extended = hits.map((entities, i) =>
+    spans[i].isToolInput ? extendHits(spans[i].text, entities, knownValues) : entities,
+  );
+  const isExtended = extended.some((entities, i) => entities.some((hit, j) => hit !== hits[i][j]));
+  return isExtended ? maskHits(extended, detected.context) : detected;
 }
 
-/** Extends each hit over the known values that reach past it, or returns undefined when none does. */
-function extendToKnownValues(
-  spans: TextSpan[],
-  spanHits: PIIEntity[][],
-  context: PlaceholderContext,
-): PIIEntity[][] | undefined {
-  if (spanHits.every((hits) => hits.length === 0)) return undefined;
+/** Extends each hit to the known value around it, so that no part of the value stays readable. */
+function extendHits(text: string, hits: PIIEntity[], knownValues: KnownValueIndex): PIIEntity[] {
+  const extended: PIIEntity[] = [];
+  for (const hit of hits) {
+    if (hit.end <= (extended.at(-1)?.end ?? 0)) continue;
+    extended.push(extendHit(text, hit, knownValues));
+  }
+  return extended;
+}
 
-  const knownValues = indexByCharacterPair(Object.keys(context.reverseMapping));
-  let changed = false;
-  const extended = spanHits.map((hits, i) => {
-    const result: PIIEntity[] = [];
-    for (const hit of hits) {
-      // Hits that touch the same known values extend to the same span.
-      if (hit.start < (result.at(-1)?.end ?? 0)) continue;
-      const { start, end } = extendSpan(spans[i].text, hit, knownValues);
-      if (start !== hit.start || end !== hit.end) changed = true;
-      result.push({ ...hit, start, end });
+function extendHit(text: string, hit: PIIEntity, knownValues: KnownValueIndex): PIIEntity {
+  let longest = hit;
+  for (const edge of [hit.start, hit.end]) {
+    for (const { start, end } of findValuesAcross(text, edge, knownValues)) {
+      const containsHit = start <= hit.start && end >= hit.end;
+      if (containsHit && end - start > longest.end - longest.start)
+        longest = { ...hit, start, end };
     }
-    return result;
-  });
-  return changed ? extended : undefined;
+  }
+  if (longest === hit) return hit;
+
+  // A value that is cut here would no longer be found by the later search in tool calls.
+  const cutsValue = [longest.start, longest.end].some(
+    (edge) => findValuesAcross(text, edge, knownValues).length > 0,
+  );
+  return cutsValue ? hit : longest;
 }
 
 type KnownValueIndex = Map<string, { value: string; offset: number }[]>;
@@ -132,21 +151,14 @@ function indexByCharacterPair(values: string[]): KnownValueIndex {
   return index;
 }
 
-/** A known value that reaches past a span crosses one of its edges, so only the edges are looked up. */
-function extendSpan(text: string, span: Span, knownValues: KnownValueIndex): Span {
-  let { start, end } = span;
-  const edges = [start, end];
-  for (const edge of edges) {
-    for (const { value, offset } of knownValues.get(text.slice(edge - 1, edge + 1)) ?? []) {
-      const valueStart = edge - offset;
-      const valueEnd = valueStart + value.length;
-      const reachesPast = valueStart < start || valueEnd > end;
-      if (!reachesPast || valueStart < 0 || !text.startsWith(value, valueStart)) continue;
-      start = Math.min(start, valueStart);
-      end = Math.max(end, valueEnd);
-      // The new edges can in turn cross other known values.
-      edges.push(start, end);
+/** Finds the known values that begin before the edge and end after it. */
+function findValuesAcross(text: string, edge: number, knownValues: KnownValueIndex): Span[] {
+  const spans: Span[] = [];
+  for (const { value, offset } of knownValues.get(text.slice(edge - 1, edge + 1)) ?? []) {
+    const start = edge - offset;
+    if (start >= 0 && text.startsWith(value, start)) {
+      spans.push({ start, end: start + value.length });
     }
   }
-  return { start, end };
+  return spans;
 }

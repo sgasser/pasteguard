@@ -13,6 +13,8 @@ export interface TextSpan {
   role?: string;
   /** Scanned regardless of the scan_roles filters (e.g. telemetry). */
   alwaysScan?: boolean;
+  /** A string in the arguments of an earlier tool call. */
+  isToolInput?: boolean;
 }
 
 export interface MaskedSpan {

@@ -1,5 +1,5 @@
 import type { Config } from "../config";
-import { createPlaceholderContext, type PlaceholderContext } from "../masking/context";
+import type { PlaceholderContext } from "../masking/context";
 import type { RequestExtractor } from "../masking/types";
 import { detectPII, maskPII, type PIIDetectResult } from "../pii/request";
 import {
@@ -59,10 +59,7 @@ export async function processPrivacyPipeline<TRequest, TResponse>(
   let piiMaskingContext: PlaceholderContext | undefined;
 
   if (config.mode === "mask") {
-    // A PII hit inside a secret known from elsewhere takes the placeholder of the whole secret.
-    const context = createPlaceholderContext();
-    Object.assign(context.reverseMapping, secretsResult.maskingContext?.reverseMapping);
-    const masked = maskPII(workingRequest, piiResult.detection, extractor, context);
+    const masked = maskPII(workingRequest, piiResult.detection, extractor);
     workingRequest = masked.request;
     piiMaskingContext = masked.maskingContext;
   }

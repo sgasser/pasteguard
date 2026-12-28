@@ -115,40 +115,6 @@ describe("processPrivacyPipeline", () => {
     );
   });
 
-  test("gives a PII hit inside a known secret the placeholder of the whole secret", async () => {
-    // An invented token in a common format whose digits can pass as a card number.
-    const token = "test-178446891624-821239235874-6dUH2pverm3m85yORHQ4fB";
-    const digits = "446891624-82123";
-    const hit = { entity_type: "CREDIT_CARD", start: token.indexOf(digits), end: 0, score: 1 };
-    hit.end = hit.start + digits.length;
-    mockAnalyzeRequest.mockResolvedValueOnce({
-      hasPII: true,
-      spanEntities: [[], [hit]],
-      allEntities: [hit],
-      scanTimeMs: 1,
-    });
-
-    const result = await processPrivacyPipeline(
-      {
-        model: "gpt-4",
-        messages: [
-          { role: "user", content: `Authorization: Bearer ${token}` },
-          { role: "user", content: token },
-        ],
-      },
-      {
-        ...baseConfig,
-        secrets_detection: { ...baseConfig.secrets_detection, entities: ["BEARER_TOKEN"] },
-      },
-      openaiExtractor,
-    );
-
-    expect(result.request.messages.map((message) => message.content)).toEqual([
-      "Authorization: Bearer [[BEARER_TOKEN_1]]",
-      "[[BEARER_TOKEN_1]]",
-    ]);
-  });
-
   test("returns privacy facts without route decisions", async () => {
     const result = await processPrivacyPipeline(request("Hello"), baseConfig, openaiExtractor);
 
