@@ -116,11 +116,9 @@ function maskSpansWithEntities(
 
 /** Lists the known values with JSON escapes and gives each one the placeholder of its value. */
 function addEscapedValues(reverseMapping: PlaceholderContext["reverseMapping"]): string[] {
-  return Object.entries(reverseMapping).flatMap(([value, placeholder]) => {
+  return Object.entries(reverseMapping).map(([value, placeholder]) => {
     const escaped = JSON.stringify(value).slice(1, -1);
-    if (escaped === value) return value;
-    if (Object.hasOwn(reverseMapping, escaped)) return [];
-    reverseMapping[escaped] = placeholder;
+    reverseMapping[escaped] ??= placeholder;
     return escaped;
   });
 }

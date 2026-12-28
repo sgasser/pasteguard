@@ -366,6 +366,44 @@ describe("Codex proxy", () => {
     expect(((await response.json()) as { output: unknown }).output).toEqual(input);
   });
 
+  test("masks a known two-line address in full when another call already holds all of it", async () => {
+    const address = "Goethestraße 7a\n80336 München";
+    const args = JSON.stringify({ q: address });
+    const hits = [address, JSON.stringify(address).slice(1, -1), "Goethestraße 7a"];
+    const spanEntities = [address, args, args].map((text, i) => {
+      const start = text.indexOf(hits[i]);
+      return [{ entity_type: "LOCATION", start, end: start + hits[i].length, score: 0.9 }];
+    });
+    mockAnalyzeRequest.mockResolvedValueOnce({
+      hasPII: true,
+      spanEntities,
+      allEntities: spanEntities.flat(),
+      scanTimeMs: 1,
+    });
+    let upstreamBody = "";
+    globalThis.fetch = (async (_target: string | URL | Request, init?: RequestInit) => {
+      upstreamBody = String(init?.body);
+      return Response.json({ id: "resp_1", output: [] });
+    }) as typeof fetch;
+
+    const response = await app.request("/codex/responses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "gpt-5.5",
+        input: [
+          { type: "message", role: "user", content: address },
+          { type: "function_call", call_id: "c1", name: "search", arguments: args },
+          { type: "function_call", call_id: "c2", name: "search", arguments: args },
+        ],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(upstreamBody).not.toContain("Goethestraße");
+    expect(upstreamBody).not.toContain("80336 München");
+  });
+
   test("masks and logs Codex MCP output fields", async () => {
     const calls: CapturedRequest[] = [];
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {

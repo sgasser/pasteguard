@@ -335,6 +335,7 @@ export function remaskKnownValues(
       // Odd parts are placeholders, also after each replacement.
       let parts = maskedText.split(placeholderPattern);
       for (const [original, placeholder] of ordered) {
+        if (!maskedText.includes(original)) continue;
         parts = parts.flatMap((part, i) =>
           i % 2
             ? part
