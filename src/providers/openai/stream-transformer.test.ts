@@ -723,4 +723,125 @@ describe("createUnmaskingStream", () => {
     expect(events.map((event) => event.id)).toEqual(["chunk-arguments", "chunk-arguments"]);
     expect(output).not.toContain("chunk-late-usage");
   });
+
+  test("restores interleaved content of n > 1 choices with a buffer per choice", async () => {
+    const context = createMaskingContext();
+    context.mapping["[[PERSON_1]]"] = "Alice";
+    context.mapping["[[PERSON_2]]"] = "Bob";
+
+    const contentEvent = (index: number, content: string) =>
+      createSSEEvent({ choices: [{ index, delta: { content }, finish_reason: null }] });
+    const chunks = [
+      contentEvent(0, "Hi [[PERS"),
+      contentEvent(1, "Hello [[PERSON_2]] and [[PER"),
+      contentEvent(0, "ON_1]]!"),
+      contentEvent(1, "SON_1]]!"),
+      "data: [DONE]\n\n",
+    ];
+
+    const output = await consumeStream(
+      createUnmaskingStream(createSSEStream(chunks), context, defaultConfig),
+    );
+    const events = parseJsonEvents(output);
+    const textOf = (index: number) =>
+      events
+        .flatMap((event) => event.choices)
+        .filter((choice) => choice.index === index)
+        .map((choice) => choice.delta.content)
+        .join("");
+
+    expect(textOf(0)).toBe("Hi Alice!");
+    expect(textOf(1)).toBe("Hello Bob and Alice!");
+  });
+
+  test("restores content of every choice in a single event", async () => {
+    const context = createMaskingContext();
+    context.mapping["[[PERSON_1]]"] = "Alice";
+
+    const chunks = [
+      createSSEEvent({
+        choices: [
+          { index: 0, delta: { content: "A [[PERSON_1]]" }, finish_reason: null },
+          { index: 1, delta: { content: "B [[PERSON_1]]" }, finish_reason: null },
+        ],
+      }),
+    ];
+
+    const output = await consumeStream(
+      createUnmaskingStream(createSSEStream(chunks), context, defaultConfig),
+    );
+    const choices = parseJsonEvents(output).flatMap((event) => event.choices);
+
+    expect(choices.map((choice) => choice.delta.content)).toEqual(["A Alice", "B Alice"]);
+  });
+
+  test("keeps tool-call metadata when the same delta has buffered content", async () => {
+    const context = createMaskingContext();
+    const chunks = [
+      createSSEEvent({
+        id: "chunk-name",
+        choices: [
+          {
+            index: 0,
+            delta: {
+              content: "[",
+              tool_calls: [
+                { index: 0, id: "call_1", type: "function", function: { name: "ping" } },
+              ],
+            },
+            finish_reason: null,
+          },
+        ],
+      } as ParsedStreamEvent),
+      createToolArgumentEvent('{"text":"hello"}'),
+      createSSEEvent({
+        id: "chunk-finish",
+        choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+      }),
+      "data: [DONE]\n\n",
+    ];
+
+    const output = await consumeStream(
+      createUnmaskingStream(createSSEStream(chunks), context, defaultConfig),
+    );
+    const events = parseJsonEvents(output);
+    const toolCalls = events
+      .flatMap((event) => event.choices)
+      .flatMap((choice) => choice.delta.tool_calls ?? []);
+
+    expect(toolCalls.map((toolCall) => toolCall.function?.name)).toContain("ping");
+    expect(toolCalls.map((toolCall) => toolCall.id)).toContain("call_1");
+    expect(output).toContain("data: [DONE]");
+  });
+
+  test("keeps a role delta with an array text part that is still buffered", async () => {
+    const context = createMaskingContext();
+    const chunks = [
+      createSSEEvent({
+        id: "chunk-role",
+        choices: [
+          {
+            index: 0,
+            delta: { role: "assistant", content: [{ type: "text", text: "[" }] },
+            finish_reason: null,
+          },
+        ],
+      } as ParsedStreamEvent),
+      createSSEEvent({
+        id: "chunk-text",
+        choices: [{ index: 0, delta: { content: "hello" }, finish_reason: null }],
+      }),
+      "data: [DONE]\n\n",
+    ];
+
+    const output = await consumeStream(
+      createUnmaskingStream(createSSEStream(chunks), context, defaultConfig),
+    );
+    const events = parseJsonEvents(output);
+
+    expect(events.some((event) => event.choices[0]?.delta.role === "assistant")).toBe(true);
+    expect(
+      events.some((event) => String(event.choices[0]?.delta.content ?? "").includes("hello")),
+    ).toBe(true);
+  });
 });

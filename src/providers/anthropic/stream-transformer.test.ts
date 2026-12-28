@@ -209,6 +209,91 @@ describe("createAnthropicUnmaskingStream", () => {
     expect(result).toContain("test@test.com");
   });
 
+  test("flushes a buffered text tail into its own block before content_block_stop", async () => {
+    const context = createMaskingContext();
+
+    const chunks = [
+      createTextDelta("Hello [[", 1),
+      createBlockStop(1),
+      createAnthropicEvent("message_stop", { type: "message_stop" }),
+    ];
+    const result = await consumeStream(
+      createAnthropicUnmaskingStream(createSSEStream(chunks), context, defaultConfig),
+    );
+    const events = parseDataEvents(result);
+
+    expect(events.map((event) => [event.type, event.index])).toEqual([
+      ["content_block_delta", 1],
+      ["content_block_delta", 1],
+      ["content_block_stop", 1],
+      ["message_stop", undefined],
+    ]);
+    expect(events[1].delta?.text).toBe("[[");
+  });
+
+  test("does not carry a buffered text tail into the next text block", async () => {
+    const context = createMaskingContext();
+
+    const chunks = [
+      createTextDelta("first [[", 1),
+      createBlockStop(1),
+      createTextDelta("second", 2),
+      createBlockStop(2),
+    ];
+    const result = await consumeStream(
+      createAnthropicUnmaskingStream(createSSEStream(chunks), context, defaultConfig),
+    );
+    const events = parseDataEvents(result);
+    const textByIndex = new Map<number, string>();
+    for (const event of events) {
+      if (event.delta?.type === "text_delta" && typeof event.index === "number") {
+        textByIndex.set(event.index, (textByIndex.get(event.index) ?? "") + event.delta.text);
+      }
+    }
+
+    expect(textByIndex.get(1)).toBe("first [[");
+    expect(textByIndex.get(2)).toBe("second");
+  });
+
+  test("flushes the stream-end text tail with the text block index, not 0", async () => {
+    const context = createMaskingContext();
+
+    const result = await consumeStream(
+      createAnthropicUnmaskingStream(
+        createSSEStream([createTextDelta("tail [[", 2)]),
+        context,
+        defaultConfig,
+      ),
+    );
+    const events = parseDataEvents(result);
+
+    expect(events.at(-1)).toMatchObject({
+      type: "content_block_delta",
+      index: 2,
+      delta: { type: "text_delta", text: "[[" },
+    });
+  });
+
+  test("flushes a buffered text tail before message_stop when no block stop arrives", async () => {
+    const context = createMaskingContext();
+
+    const chunks = [
+      createTextDelta("tail [[", 1),
+      createAnthropicEvent("message_stop", { type: "message_stop" }),
+    ];
+    const result = await consumeStream(
+      createAnthropicUnmaskingStream(createSSEStream(chunks), context, defaultConfig),
+    );
+    const events = parseDataEvents(result);
+
+    expect(events.map((event) => event.type)).toEqual([
+      "content_block_delta",
+      "content_block_delta",
+      "message_stop",
+    ]);
+    expect(events[1]).toMatchObject({ index: 1, delta: { text: "[[" } });
+  });
+
   test("handles multiple placeholders in stream", async () => {
     const context = createMaskingContext();
     context.mapping["[[PERSON_1]]"] = "John";

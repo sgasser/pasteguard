@@ -366,6 +366,7 @@ export function createAnthropicUnmaskingStream(
   const formatValue = createRestoreFormatter(config);
   const toolBlocks = new Map<number, ToolBlockState>();
   const pendingFrames: PendingFrame[] = [];
+  let textBlockIndex: number | undefined;
 
   return new ReadableStream({
     async start(controller) {
@@ -378,6 +379,19 @@ export function createAnthropicUnmaskingStream(
             controller.enqueue(encoder.encode(pending.output));
           }
         }
+      }
+
+      function queueFlushedText(index: number) {
+        const flushed = textRestorer.flush();
+        if (!flushed) return;
+        const event = {
+          type: "content_block_delta",
+          index,
+          delta: { type: "text_delta", text: flushed },
+        };
+        pendingFrames.push({
+          output: `event: content_block_delta\ndata: ${JSON.stringify(event)}\n\n`,
+        });
       }
 
       function restoreChangedToolJson(json: string): string | undefined {
@@ -465,6 +479,22 @@ export function createAnthropicUnmaskingStream(
 
         if (parsed.type === "content_block_stop" && typeof parsed.index === "number") {
           finalizeToolBlock(parsed.index);
+          if (parsed.index === textBlockIndex) {
+            // The buffered tail belongs to this block: emit it before the
+            // stop frame, not after message_stop with a hardcoded index.
+            queueFlushedText(parsed.index);
+            textBlockIndex = undefined;
+          }
+        }
+
+        if (
+          (parsed.type === "message_delta" || parsed.type === "message_stop") &&
+          textBlockIndex !== undefined
+        ) {
+          // No content_block_stop arrived for the text block: the tail
+          // still has to precede the end-of-message frames.
+          queueFlushedText(textBlockIndex);
+          textBlockIndex = undefined;
         }
 
         if (
@@ -472,6 +502,13 @@ export function createAnthropicUnmaskingStream(
           parsed.delta?.type === "text_delta" &&
           typeof parsed.delta.text === "string"
         ) {
+          const index = typeof parsed.index === "number" ? parsed.index : 0;
+          if (textBlockIndex !== undefined && textBlockIndex !== index) {
+            // A new text block started without a stop for the previous one:
+            // its buffered tail must not leak into this block.
+            queueFlushedText(textBlockIndex);
+          }
+          textBlockIndex = index;
           const processedText = textRestorer.restoreChunk(parsed.delta.text);
 
           if (processedText) {
@@ -529,17 +566,8 @@ export function createAnthropicUnmaskingStream(
         }
         flushReadyFrames();
 
-        const flushed = textRestorer.flush();
-        if (flushed) {
-          const finalEvent = {
-            type: "content_block_delta",
-            index: 0,
-            delta: { type: "text_delta", text: flushed },
-          };
-          controller.enqueue(
-            encoder.encode(`event: content_block_delta\ndata: ${JSON.stringify(finalEvent)}\n\n`),
-          );
-        }
+        queueFlushedText(textBlockIndex ?? 0);
+        flushReadyFrames();
 
         controller.close();
       } catch (error) {
