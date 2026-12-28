@@ -31,6 +31,30 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+/**
+ * Whether an event carries something for the client besides its text: tool
+ * calls, role, finish_reason, usage, a function call or extra choices. Such
+ * events must go out even while their text part is still buffered.
+ */
+function hasForwardablePayload(event: Record<string, unknown>): boolean {
+  if (isRecord(event.usage) && Object.keys(event.usage).length > 0) return true;
+  if (!Array.isArray(event.choices)) return false;
+  if (event.choices.length > 1) return true;
+
+  return event.choices.some((choiceValue) => {
+    if (!isRecord(choiceValue)) return false;
+    if (choiceValue.finish_reason !== null && choiceValue.finish_reason !== undefined) return true;
+
+    const delta = choiceValue.delta;
+    if (!isRecord(delta)) return false;
+    if (typeof delta.role === "string" && delta.role !== "") return true;
+    if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) return true;
+    if (isRecord(delta.function_call) && Object.keys(delta.function_call).length > 0) return true;
+
+    return false;
+  });
+}
+
 function getSyntheticEventMetadata(event: Record<string, unknown>): EventMetadata {
   const metadata: EventMetadata = {};
   for (const key of SYNTHETIC_EVENT_METADATA_KEYS) {
@@ -329,7 +353,8 @@ export function createUnmaskingStream(
               : { touched: false, kept: false };
 
             if (touched) {
-              if (kept || hasRestoredToolArguments) enqueueEvent(parsed);
+              if (kept || hasRestoredToolArguments || hasForwardablePayload(parsed))
+                enqueueEvent(parsed);
             } else if (hasRestoredToolArguments) {
               enqueueEvent(parsed);
             } else {
