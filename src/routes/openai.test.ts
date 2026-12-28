@@ -262,6 +262,61 @@ describe("POST /openai/v1/chat/completions", () => {
     expect(JSON.stringify(upstreamBody)).not.toContain(email);
   });
 
+  test("masks a known address in full when the detector finds only a part in a tool call", async () => {
+    config.mode = "mask";
+    const address = "Goethestraße 7a, 80336 München";
+    const userContent = `Karl wohnt in der ${address}`;
+    const query = `Karl ${address}`;
+    const hit = (text: string, value: string) => ({
+      entity_type: "LOCATION",
+      start: text.indexOf(value),
+      end: text.indexOf(value) + value.length,
+      score: 0.9,
+    });
+    const spanEntities = [[hit(userContent, address)], [hit(query, "80336 München")], []];
+    mockAnalyzeRequest.mockResolvedValueOnce({
+      hasPII: true,
+      spanEntities,
+      allEntities: spanEntities.flat(),
+      scanTimeMs: 2,
+    });
+
+    let upstreamBody: { messages: Array<Record<string, unknown>> } | undefined;
+    globalThis.fetch = (async (_target: string | URL | Request, init?: RequestInit) => {
+      upstreamBody = JSON.parse(String(init?.body));
+      return Response.json({ choices: [] });
+    }) as typeof fetch;
+
+    const response = await app.request("/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "gpt-test",
+        messages: [
+          { role: "user", content: userContent },
+          {
+            role: "assistant",
+            content: null,
+            tool_calls: [
+              {
+                id: "call_123",
+                type: "function",
+                function: { name: "search", arguments: JSON.stringify({ q: query }) },
+              },
+            ],
+          },
+          { role: "tool", tool_call_id: "call_123", content: "Nothing found" },
+        ],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(upstreamBody?.messages[1].tool_calls).toMatchObject([
+      { function: { arguments: '{"q":"Karl [[LOCATION_1]]"}' } },
+    ]);
+    expect(JSON.stringify(upstreamBody)).not.toContain("Goethestraße");
+  });
+
   test("remasks tool-call history and restores a streaming Chat response", async () => {
     config.mode = "mask";
     const email = "stream@example.com";
