@@ -27,7 +27,7 @@ const MAX_BINARY_SCAN_BYTES = 4 * 1024;
 // Bytes are scanned as the text they encode. Short bytes that aren't UTF-8 are
 // scanned as their base64 form, which is how trace stores display them, so a
 // base64-shaped secret sent as bytesValue is still caught.
-// ponytail: a base64-shaped secret that happens to decode to valid UTF-8 is only
+// A base64-shaped secret that happens to decode to valid UTF-8 is only
 // scanned decoded; scan both forms if that ever shows up.
 function bytesText(base64: unknown): string | undefined {
   if (typeof base64 !== "string") return undefined;
