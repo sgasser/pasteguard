@@ -152,3 +152,17 @@ def test_utf16_offsets_with_astral_char(client):
     u16 = text.encode("utf-16-le")
     sliced = u16[email["start"] * 2 : email["end"] * 2].decode("utf-16-le")
     assert sliced == "mail@x.com"
+
+
+def test_analyze_many_equals_one_request_per_text(client, monkeypatch):
+    monkeypatch.setattr(
+        appmod,
+        "detect_semantic_many",
+        lambda texts, threshold=0.0: [appmod.detect_semantic(text, threshold) for text in texts],
+    )
+    texts = ["\U0001f600 mail a@example.com", "", "nothing here"]
+    single = [client.post("/analyze", json={"text": text}).json() for text in texts]
+    many = client.post("/analyze/many", json={"texts": texts})
+    assert many.status_code == 200
+    assert many.json() == single
+    assert single[0]

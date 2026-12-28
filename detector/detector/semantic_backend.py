@@ -43,6 +43,8 @@ class SemanticBackend(Protocol):
 
     def detect(self, text: str, score_threshold: float = 0.0) -> list[Span]: ...
 
+    def detect_many(self, texts: list[str], score_threshold: float = 0.0) -> list[list[Span]]: ...
+
 
 @dataclass(frozen=True)
 class _FunctionBackend:
@@ -50,12 +52,18 @@ class _FunctionBackend:
     model: str
     _load_model: Callable[[str], None]
     _detect: Callable[[str, float], list[Span]]
+    _detect_many: Callable[[list[str], float], list[list[Span]]] | None = None
 
     def load(self) -> None:
         self._load_model(self.model)
 
     def detect(self, text: str, score_threshold: float = 0.0) -> list[Span]:
         return self._detect(text, score_threshold)
+
+    def detect_many(self, texts: list[str], score_threshold: float = 0.0) -> list[list[Span]]:
+        if self._detect_many is None:
+            return [self._detect(text, score_threshold) for text in texts]
+        return self._detect_many(texts, score_threshold)
 
 
 @dataclass(frozen=True)
@@ -71,6 +79,7 @@ def _build_gliner(model: str) -> SemanticBackend:
         model=model,
         _load_model=gliner_layer.load_model,
         _detect=gliner_layer.detect_gliner,
+        _detect_many=gliner_layer.detect_gliner_many,
     )
 
 
@@ -243,3 +252,8 @@ def backend_info() -> dict[str, str]:
 def detect_semantic(text: str, score_threshold: float = 0.0) -> list[Span]:
     """Run the configured semantic backend and return canonical spans."""
     return load_semantic_backend().detect(text, score_threshold)
+
+
+def detect_semantic_many(texts: list[str], score_threshold: float = 0.0) -> list[list[Span]]:
+    """Run the configured semantic backend on several independent texts."""
+    return load_semantic_backend().detect_many(texts, score_threshold)
