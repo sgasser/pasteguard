@@ -845,6 +845,55 @@ describe("createUnmaskingStream", () => {
     ).toBe(true);
   });
 
+  test("sends the held back end of each choice before its finish_reason", async () => {
+    const chunks = [
+      createSSEEvent({
+        choices: [
+          { index: 0, delta: { content: "one [" }, finish_reason: null },
+          { index: 1, delta: { content: "two [[PER" }, finish_reason: null },
+        ],
+      }),
+      createSSEEvent({
+        choices: [
+          { index: 0, delta: {}, finish_reason: "stop" },
+          { index: 1, delta: { content: "SON" }, finish_reason: "length" },
+        ],
+      }),
+      "data: [DONE]\n\n",
+    ];
+
+    const output = await consumeStream(
+      createUnmaskingStream(createSSEStream(chunks), createMaskingContext(), defaultConfig),
+    );
+    const events = parseJsonEvents(output);
+
+    expect(events).toHaveLength(2);
+    expect(events[1].choices.map((choice) => [choice.delta.content, choice.finish_reason])).toEqual(
+      [
+        ["[", "stop"],
+        ["[[PERSON", "length"],
+      ],
+    );
+  });
+
+  test("keeps the logprobs of an event whose text is held back", async () => {
+    const logprobs = { content: [{ token: "[", logprob: -0.1 }] };
+    const chunks = [
+      createSSEEvent({
+        choices: [{ index: 0, delta: { content: "[" }, logprobs, finish_reason: null }],
+      }),
+      createSSEEvent({ choices: [{ index: 0, delta: { content: "x]" }, finish_reason: "stop" }] }),
+    ];
+
+    const output = await consumeStream(
+      createUnmaskingStream(createSSEStream(chunks), createMaskingContext(), defaultConfig),
+    );
+    const choices = parseJsonEvents(output).flatMap((event) => event.choices);
+
+    expect(choices[0].logprobs).toEqual(logprobs);
+    expect(choices.map((choice) => choice.delta.content).join("")).toBe("[x]");
+  });
+
   test.each([
     ["stop", ""],
     [null, "data: [DONE]\n\n"],
