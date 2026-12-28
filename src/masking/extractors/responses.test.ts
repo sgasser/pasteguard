@@ -153,4 +153,24 @@ describe("Responses Text Extractor", () => {
     expect(JSON.stringify(masked)).not.toContain("@example.com");
     expect(JSON.stringify(masked)).not.toContain("ivan:secret");
   });
+
+  test("scans the turn metadata of Codex, which holds the folder and git remotes", () => {
+    const metadata = JSON.stringify({
+      session_id: "s1",
+      workspaces: {
+        "/home/jane/app": {
+          associated_remote_urls: { origin: "git@git.example.com:acme/app.git" },
+        },
+      },
+    });
+    const request = {
+      model: "gpt-5",
+      input: "hi",
+      client_metadata: { session_id: "s1", "x-codex-turn-metadata": metadata },
+    } as ResponsesRequest;
+    const spans = responsesExtractor
+      .extractTexts(request)
+      .filter((span) => span.path.startsWith("client_metadata"));
+    expect(spans.map((span) => span.text)).toEqual([metadata]);
+  });
 });
