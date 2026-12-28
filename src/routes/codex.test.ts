@@ -209,6 +209,201 @@ describe("Codex proxy", () => {
     );
   });
 
+  test.each([
+    ["the detector finds nothing there", undefined],
+    ["the detector finds only a part there", "80336 München"],
+  ])("masks a known address in earlier tool calls when %s", async (_, found) => {
+    const address = "Goethestraße 7a, 80336 München";
+    const said = `Karl wohnt in der ${address}`;
+    const input = `search Karl ${address}`;
+    const args = JSON.stringify({ q: `Karl ${address}` });
+    const hits = (text: string, value?: string) =>
+      value
+        ? [
+            {
+              entity_type: "LOCATION",
+              start: text.indexOf(value),
+              end: text.indexOf(value) + value.length,
+              score: 0.9,
+            },
+          ]
+        : [];
+    const spanEntities = [hits(said, address), hits(input, found), hits(args, found)];
+    mockAnalyzeRequest.mockResolvedValueOnce({
+      hasPII: true,
+      spanEntities,
+      allEntities: spanEntities.flat(),
+      scanTimeMs: 1,
+    });
+    let upstreamBody: { input: Array<Record<string, unknown>> } | undefined;
+    globalThis.fetch = (async (_target: string | URL | Request, init?: RequestInit) => {
+      upstreamBody = JSON.parse(String(init?.body));
+      return Response.json({ id: "resp_1", output: [] });
+    }) as typeof fetch;
+
+    const response = await app.request("/codex/responses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "gpt-5.5",
+        input: [
+          { type: "message", role: "user", content: [{ type: "input_text", text: said }] },
+          { type: "custom_tool_call", call_id: "c1", name: "exec", input },
+          { type: "function_call", call_id: "c2", name: "search", arguments: args },
+        ],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(upstreamBody?.input[1].input).toBe("search Karl [[LOCATION_1]]");
+    expect(upstreamBody?.input[2].arguments).toBe('{"q":"Karl [[LOCATION_1]]"}');
+  });
+
+  test.each([
+    {
+      name: "keeps placeholders intact when a known value is part of their name",
+      output: "LOCATION VARCHAR(80)",
+      value: "LOCATION",
+      masked: "[[LOCATION_2]] VARCHAR(80)",
+    },
+    {
+      name: "does not search tool outputs for known values",
+      output: "listen [::]:80; use std::fs::File;",
+      value: "::",
+      masked: "listen [[[LOCATION_2]]]:80; use std::fs::File;",
+    },
+  ])("$name", async ({ output, value, masked }) => {
+    const address = "Goethestraße 7a, 80336 München";
+    const args = JSON.stringify({ q: address });
+    const texts = [
+      [address, address],
+      [output, value],
+      [`echo ${address}`, address],
+      [args, address],
+    ];
+    const spanEntities = texts.map(([text, found]) => {
+      const start = text.indexOf(found);
+      return [{ entity_type: "LOCATION", start, end: start + found.length, score: 0.9 }];
+    });
+    mockAnalyzeRequest.mockResolvedValueOnce({
+      hasPII: true,
+      spanEntities,
+      allEntities: spanEntities.flat(),
+      scanTimeMs: 1,
+    });
+    let upstreamBody: { input: Array<Record<string, unknown>> } | undefined;
+    globalThis.fetch = (async (_target: string | URL | Request, init?: RequestInit) => {
+      upstreamBody = JSON.parse(String(init?.body));
+      return Response.json({ id: "resp_1", output: upstreamBody?.input });
+    }) as typeof fetch;
+    const input = [
+      { type: "message", role: "user", content: address },
+      { type: "custom_tool_call_output", call_id: "c1", output },
+      { type: "custom_tool_call", call_id: "c2", name: "exec", input: `echo ${address}` },
+      { type: "function_call", call_id: "c3", name: "search", arguments: args },
+    ];
+
+    const response = await app.request("/codex/responses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "gpt-5.5", input }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(upstreamBody?.input[0].content).toBe("[[LOCATION_1]]");
+    expect(upstreamBody?.input[1].output).toBe(masked);
+    expect(upstreamBody?.input[2].input).toBe("echo [[LOCATION_1]]");
+    expect(upstreamBody?.input[3].arguments).toBe('{"q":"[[LOCATION_1]]"}');
+    expect(((await response.json()) as { output: unknown }).output).toEqual(input);
+  });
+
+  test.each([
+    {
+      name: "masks a known two-line address in full when only a part is found in the arguments",
+      known: "Goethestraße 7a\n80336 München",
+      query: "Goethestraße 7a\n80336 München",
+      found: "Goethestraße 7a",
+      masked: '{"q":"[[LOCATION_1]]","n":1}',
+    },
+    {
+      name: "keeps the arguments valid when a known value ends with a quote",
+      known: 'Goethestraße 7a"',
+      query: "Goethestraße 7a",
+      found: "Goethestraße 7a",
+      masked: '{"q":"[[LOCATION_2]]","n":1}',
+    },
+  ])("$name", async ({ known, query, found, masked }) => {
+    const args = JSON.stringify({ q: query, n: 1 });
+    const start = args.indexOf(found);
+    const spanEntities = [
+      [{ entity_type: "LOCATION", start: 0, end: known.length, score: 0.9 }],
+      [{ entity_type: "LOCATION", start, end: start + found.length, score: 0.9 }],
+    ];
+    mockAnalyzeRequest.mockResolvedValueOnce({
+      hasPII: true,
+      spanEntities,
+      allEntities: spanEntities.flat(),
+      scanTimeMs: 1,
+    });
+    let upstreamBody: { input: Array<Record<string, unknown>> } | undefined;
+    globalThis.fetch = (async (_target: string | URL | Request, init?: RequestInit) => {
+      upstreamBody = JSON.parse(String(init?.body));
+      return Response.json({ id: "resp_1", output: upstreamBody?.input });
+    }) as typeof fetch;
+    const input = [
+      { type: "message", role: "user", content: known },
+      { type: "function_call", call_id: "c1", name: "search", arguments: args },
+    ];
+
+    const response = await app.request("/codex/responses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "gpt-5.5", input }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(upstreamBody?.input[1].arguments).toBe(masked);
+    expect(((await response.json()) as { output: unknown }).output).toEqual(input);
+  });
+
+  test("masks a known two-line address in full when another call already holds all of it", async () => {
+    const address = "Goethestraße 7a\n80336 München";
+    const args = JSON.stringify({ q: address });
+    const hits = [address, JSON.stringify(address).slice(1, -1), "Goethestraße 7a"];
+    const spanEntities = [address, args, args].map((text, i) => {
+      const start = text.indexOf(hits[i]);
+      return [{ entity_type: "LOCATION", start, end: start + hits[i].length, score: 0.9 }];
+    });
+    mockAnalyzeRequest.mockResolvedValueOnce({
+      hasPII: true,
+      spanEntities,
+      allEntities: spanEntities.flat(),
+      scanTimeMs: 1,
+    });
+    let upstreamBody = "";
+    globalThis.fetch = (async (_target: string | URL | Request, init?: RequestInit) => {
+      upstreamBody = String(init?.body);
+      return Response.json({ id: "resp_1", output: [] });
+    }) as typeof fetch;
+
+    const response = await app.request("/codex/responses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "gpt-5.5",
+        input: [
+          { type: "message", role: "user", content: address },
+          { type: "function_call", call_id: "c1", name: "search", arguments: args },
+          { type: "function_call", call_id: "c2", name: "search", arguments: args },
+        ],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(upstreamBody).not.toContain("Goethestraße");
+    expect(upstreamBody).not.toContain("80336 München");
+  });
+
   test("masks and logs Codex MCP output fields", async () => {
     const calls: CapturedRequest[] = [];
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {

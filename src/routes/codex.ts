@@ -26,6 +26,7 @@ import { createResponsesUnmaskingStream } from "../protocols/responses/stream-tr
 import { ProviderError } from "../providers/errors";
 import { buildUpstreamHeaders, forwardClientHeaders } from "../providers/forwarded-headers";
 import type { SecretsProcessResult } from "../secrets/request";
+import { remaskKnownValues } from "./openai-responses";
 import {
   createLogData,
   errorFormats,
@@ -98,7 +99,11 @@ codexRoutes.post(
     }
 
     const upstreamRequest = addPlaceholderInstruction(
-      privacy.request,
+      remaskKnownValues(
+        privacy.request,
+        [secretsResult.maskingContext, privacy.piiMaskingContext],
+        responsesExtractor.extractTexts(privacy.request).filter((span) => span.isToolInput),
+      ),
       appendResponsesInstructions,
       config.masking,
       { piiContext: privacy.piiMaskingContext, secretsContext: secretsResult.maskingContext },

@@ -405,6 +405,55 @@ describe("POST /openai/v1/responses", () => {
     });
   });
 
+  test("keeps placeholders intact when a known value is part of their name", async () => {
+    const address = "Goethestraße 7a, 80336 München";
+    const texts = [
+      [`Karl, ${address}`, address],
+      ["LOCATION VARCHAR(80)", "LOCATION"],
+      [JSON.stringify({ q: address, column: "LOCATION" }), address],
+      [`{"q":"${address}", "column":"LOCATION`, address],
+    ];
+    const spanEntities = texts.map(([text, found]) => {
+      const start = text.indexOf(found);
+      return [{ entity_type: "LOCATION", start, end: start + found.length, score: 0.9 }];
+    });
+    mockAnalyzeRequest.mockResolvedValueOnce({
+      hasPII: true,
+      spanEntities,
+      allEntities: spanEntities.flat(),
+      scanTimeMs: 1,
+    });
+    let upstreamBody: { input: Array<Record<string, unknown>> } | undefined;
+    globalThis.fetch = (async (_target: string | URL | Request, init?: RequestInit) => {
+      upstreamBody = JSON.parse(String(init?.body));
+      return Response.json({ id: "resp_names", output: [] });
+    }) as typeof fetch;
+
+    const response = await app.request("/openai/v1/responses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "gpt-5.6",
+        input: [
+          { type: "message", role: "user", content: texts[0][0] },
+          { type: "function_call_output", call_id: "c1", output: texts[1][0] },
+          { type: "function_call", call_id: "c2", name: "add", arguments: texts[2][0] },
+          { type: "function_call", call_id: "c3", name: "add", arguments: texts[3][0] },
+        ],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(upstreamBody?.input[0].content).toBe("Karl, [[LOCATION_1]]");
+    expect(upstreamBody?.input[1].output).toBe("[[LOCATION_2]] VARCHAR(80)");
+    expect(upstreamBody?.input[2].arguments).toBe(
+      '{"q":"[[LOCATION_1]]","column":"[[LOCATION_2]]"}',
+    );
+    expect(upstreamBody?.input[3].arguments).toBe(
+      '{"q":"[[LOCATION_1]]", "column":"[[LOCATION_2]]',
+    );
+  });
+
   test("remasks a known value represented as a JSON number", async () => {
     const phone = "3471234567";
     const city = "Berlin";

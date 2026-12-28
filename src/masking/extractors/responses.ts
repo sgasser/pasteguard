@@ -146,6 +146,13 @@ function getAtPath(value: unknown, path: readonly (string | number)[]): unknown 
   return current;
 }
 
+/** Whether the text belongs to an earlier tool call, such as function_call or custom_tool_call. */
+function isInToolCall(request: ResponsesRequest, path: readonly (string | number)[]): boolean {
+  if (path[0] !== "input") return false;
+  const item = getAtPath(request, path.slice(0, 2));
+  return isRecord(item) && typeof item.type === "string" && item.type.endsWith("_call");
+}
+
 export function isResponsesFunctionCallArguments(
   response: ResponsesResponse,
   path: string | readonly (string | number)[],
@@ -211,6 +218,8 @@ export const responsesExtractor: RequestExtractor<ResponsesRequest, ResponsesRes
       messageIndex: index,
       partIndex: 0,
       role: item.role,
+      ...(isInToolCall(request, item.path) && { isToolInput: true }),
+      ...(isResponsesFunctionCallArguments(request, item.path) && { isSerializedJson: true }),
     }));
   },
 
