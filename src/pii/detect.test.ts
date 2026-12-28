@@ -586,6 +586,21 @@ describe("PIIDetector", () => {
       expect(entities).toHaveLength(0);
     });
 
+    test("finds a value next to a cut-off emoji at its offsets in the original text", async () => {
+      // Like the real detector, whose tokenizer rejects half of a surrogate pair.
+      globalThis.fetch = mock(async (_url: string | URL | Request, init?: RequestInit) => {
+        const { text } = JSON.parse(init?.body as string);
+        if (!text.isWellFormed()) return new Response("Internal Server Error", { status: 500 });
+        const start = text.indexOf("ada@example.com");
+        return Response.json([{ entity_type: "EMAIL_ADDRESS", start, end: start + 15, score: 1 }]);
+      }) as unknown as typeof fetch;
+      const text = "\u{1f600} \ud83dada@example.com \udc4d";
+
+      const [entity] = await new PIIDetector().detectPII(text);
+
+      expect(text.slice(entity.start, entity.end)).toBe("ada@example.com");
+    });
+
     test("sends configured phone regions to the detector", async () => {
       const config = getConfig();
       const previousPhoneRegions = config.pii_detection.phone_regions;
