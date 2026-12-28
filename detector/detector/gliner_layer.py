@@ -8,7 +8,6 @@ Each label has its own confidence floor (PER_LABEL_FLOOR). The request
 from __future__ import annotations
 
 import os
-import re
 import threading
 from functools import lru_cache
 from math import isfinite
@@ -86,19 +85,23 @@ _LABEL_TO_TYPE = {
 # Capture candidates below every floor so per-label filtering has them.
 _PREDICT_FLOOR = min(PER_LABEL_FLOOR.values()) - 0.1
 
-# GLiNER truncates input past its word-token limit (~384), so long text would
-# drop PII past the cut. Split into overlapping windows; the splitter mirrors
-# GLiNER's WhitespaceTokenSplitter so window sizes match.
-_TOKEN_RE = re.compile(r"\w+(?:[-_]\w+)*|\S")
+# GLiNER drops text past its word-token limit, so long text is split into overlapping windows.
 _MAX_TOKENS = _max_tokens()
 _WINDOW = max(64, _MAX_TOKENS - 64)  # headroom under the hard limit
 _OVERLAP = 64  # >= longest expected entity, so boundary-straddling spans survive
 
 
+@lru_cache(maxsize=1)
+def _splitter():
+    from gliner.data_processing.tokenizer import WhitespaceTokenSplitter
+
+    return WhitespaceTokenSplitter()
+
+
 def _windows(text: str):
     """Yield (char_offset, subtext) windows. One window for short text; for long
     text, overlapping windows of <= _WINDOW word-tokens."""
-    toks = [(m.start(), m.end()) for m in _TOKEN_RE.finditer(text)]
+    toks = [(start, end) for _, start, end in _splitter()(text)]
     if len(toks) <= _MAX_TOKENS:
         yield 0, text
         return
