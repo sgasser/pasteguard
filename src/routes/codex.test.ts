@@ -404,6 +404,103 @@ describe("Codex proxy", () => {
     expect(upstreamBody).not.toContain("80336 München");
   });
 
+  test.each([
+    {
+      name: "keeps the line break when the detector takes its n for a part of the address",
+      args: { text: "to\nbob@example.com" },
+      entity: "EMAIL_ADDRESS",
+      found: "nbob@example.com",
+      masked: '{"text":"to\\n[[EMAIL_ADDRESS_1]]"}',
+    },
+    {
+      name: "masks a letter whose escape the detector finds only in part",
+      args: '{"to":"\\u003c\\u00e9lodie@example.com\\u003e"}',
+      entity: "EMAIL_ADDRESS",
+      found: "u00e9lodie@example.com",
+      masked: '{"to":"\\u003c[[EMAIL_ADDRESS_1]]\\u003e"}',
+    },
+    {
+      name: "keeps the closing quote after an .env line",
+      args: { cmd: "cat > .env <<EOF\nDB_PASSWORD=hunter22secret" },
+      masked: '{"cmd":"cat > .env <<EOF\\n[[ENV_PASSWORD_1]]"}',
+    },
+    {
+      name: "masks a password in arguments with millions of escapes",
+      args: { cmd: `echo DB_PASSWORD=hunter22secret ${"\n".repeat(1_500_000)}` },
+      masked: `{"cmd":"echo [[ENV_PASSWORD_1]] ${"\\n".repeat(1_500_000)}"}`,
+    },
+    {
+      name: "quotes the placeholder of a number",
+      args: { card: 4111111111111111, count: 3 },
+      entity: "CREDIT_CARD",
+      found: "4111111111111111",
+      masked: '{"card":"[[CREDIT_CARD_1]]","count":3}',
+      restored: { card: "4111111111111111", count: 3 },
+    },
+    {
+      name: "masks each key and value of a secret that covers several",
+      args: '{"db":"postgres://localhost/app","constructor":false,"user":"bob@example.com"}',
+      command: "add user",
+      masked:
+        '{"db":"[[CONNECTION_STRING_1]]","[[CONNECTION_STRING_2]]":false,"[[CONNECTION_STRING_3]]":"[[CONNECTION_STRING_4]]"}',
+      maskedCommand: "add user",
+    },
+    {
+      name: "masks a two-line address from the arguments in another tool call",
+      args: { to: "Goethestraße 7a\n80336 München" },
+      command: "echo 'Goethestraße 7a\n80336 München'",
+      entity: "LOCATION",
+      found: "Goethestraße 7a\\n80336 München",
+      masked: '{"to":"[[LOCATION_1]]"}',
+      maskedCommand: "echo '[[LOCATION_1]]'",
+    },
+    {
+      name: "masks a two-line address where another tool call quotes the arguments",
+      args: { to: "Goethestraße 7a\n80336 München" },
+      command: 'send({"to":"Goethestraße 7a\\n80336 München"})',
+      entity: "LOCATION",
+      found: "Goethestraße 7a\\n80336 München",
+      masked: '{"to":"[[LOCATION_1]]"}',
+      maskedCommand: 'send({"to":"[[LOCATION_2]]"})',
+    },
+  ])("$name", async ({ args, command = "ls", entity, found, masked, maskedCommand, restored }) => {
+    const text = typeof args === "string" ? args : JSON.stringify(args);
+    const start = text.indexOf(found ?? "");
+    const hits = found
+      ? [{ entity_type: String(entity), start, end: start + found.length, score: 0.9 }]
+      : [];
+    mockAnalyzeRequest.mockResolvedValueOnce({
+      hasPII: hits.length > 0,
+      spanEntities: [hits, []],
+      allEntities: hits,
+      scanTimeMs: 1,
+    });
+    let upstreamBody: { input: Array<Record<string, unknown>> } | undefined;
+    globalThis.fetch = (async (_target: string | URL | Request, init?: RequestInit) => {
+      upstreamBody = JSON.parse(String(init?.body));
+      return Response.json({ id: "resp_1", output: upstreamBody?.input });
+    }) as typeof fetch;
+
+    const response = await app.request("/codex/responses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "gpt-5.5",
+        input: [
+          { type: "function_call", call_id: "c1", name: "run", arguments: text },
+          { type: "custom_tool_call", call_id: "c2", name: "exec", input: command },
+        ],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(upstreamBody?.input[0].arguments).toBe(masked);
+    expect(upstreamBody?.input[1].input).toBe(maskedCommand ?? command);
+    const { output } = (await response.json()) as { output: Array<Record<string, string>> };
+    expect(JSON.parse(output[0].arguments)).toEqual(restored ?? JSON.parse(text));
+    expect(output[1].input).toBe(command);
+  });
+
   test("masks and logs Codex MCP output fields", async () => {
     const calls: CapturedRequest[] = [];
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {

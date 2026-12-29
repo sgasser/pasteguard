@@ -12,6 +12,7 @@
 import { type PlaceholderContext, restorePlaceholders } from "../../masking/context";
 import type { OpenAIRequest, OpenAIResponse } from "../../providers/openai/types";
 import type { OpenAIContentPart } from "../../utils/content";
+import type { Span } from "../conflict-resolver";
 import type { MaskedSpan, RequestExtractor, TextSpan } from "../types";
 
 function unmaskContent(
@@ -295,7 +296,7 @@ interface ArgumentLeaf {
  * and applyMasked re-serializes the masked leaf as a JSON string.
  * Object keys are not leaves, matching the Anthropic tool_use walk.
  */
-function argumentLeaves(serialized: string): ArgumentLeaf[] | undefined {
+function argumentLeaves(serialized: string, includeKeys = false): ArgumentLeaf[] | undefined {
   try {
     JSON.parse(serialized);
   } catch {
@@ -311,7 +312,7 @@ function argumentLeaves(serialized: string): ArgumentLeaf[] | undefined {
       if (end === -1) return undefined;
       let next = end + 1;
       while (isJsonWhitespace(serialized[next])) next++;
-      if (serialized[next] !== ":") {
+      if (includeKeys || serialized[next] !== ":") {
         const decoded = decodeJsonStringToken(serialized.slice(index, end + 1));
         if (decoded?.decoded) {
           leaves.push({ start: index, end: end + 1, text: decoded.decoded });
@@ -331,6 +332,63 @@ function argumentLeaves(serialized: string): ArgumentLeaf[] | undefined {
     index++;
   }
   return leaves;
+}
+
+/**
+ * Masks what the findings cover in each string and number of serialized JSON, so that it stays valid.
+ *
+ * @param items - Findings without overlaps
+ * @param mask - Returns the placeholder for a decoded text; `isPart` tells that the finding covers other keys or values too
+ * @returns undefined when the text is not JSON
+ */
+export function maskSerializedJson<T extends Span>(
+  serialized: string,
+  items: T[],
+  mask: (text: string, item: T, isPart: boolean) => string,
+): string | undefined {
+  const tokens = argumentLeaves(serialized, true);
+  if (!tokens) return undefined;
+
+  const sorted = [...items].sort((a, b) => a.start - b.start);
+  let next = 0;
+  let result = "";
+  let copyFrom = 0;
+  for (const { start, end } of tokens) {
+    while (sorted[next]?.end <= start) next++;
+    if (!(sorted[next]?.start < end)) continue;
+
+    // A number with a placeholder has to become a string.
+    const isString = serialized[start] === '"';
+    const string = isString ? serialized.slice(start, end) : `"${serialized.slice(start, end)}"`;
+    const offset = isString ? start : start - 1;
+    const { decoded, rawBoundaries: boundaries } = decodeJsonStringToken(string)!;
+    let boundary = 0;
+    let masked = "";
+    let maskedTo = 0;
+    for (let i = next; sorted[i]?.start < end; i++) {
+      const item = sorted[i];
+      const lastEnd = boundary;
+      while (boundaries[boundary] < item.start - offset) boundary++;
+      // A letter whose escape is found only in part belongs to the finding, a line break does not.
+      if (item.start > start && boundaries[boundary] > item.start - offset) {
+        const before = decoded.slice(Math.max(lastEnd, boundary - 2), boundary);
+        boundary -= /\p{L}$/u.exec(before)?.[0].length ?? 0;
+      }
+      const first = boundary;
+      while (boundaries[boundary + 1] <= item.end - offset) boundary++;
+      if (boundary === first) continue;
+      const isPart = [serialized.slice(item.start, start), serialized.slice(end, item.end)].some(
+        (outside) => /[^\s[\]{}:,]/.test(outside),
+      );
+      const placeholder = mask(decoded.slice(first, boundary), item, isPart);
+      masked += string.slice(maskedTo, boundaries[first]) + placeholder;
+      maskedTo = boundaries[boundary];
+    }
+    if (maskedTo === 0) continue;
+    result += serialized.slice(copyFrom, start) + masked + string.slice(maskedTo);
+    copyFrom = end;
+  }
+  return result + serialized.slice(copyFrom);
 }
 
 /**
