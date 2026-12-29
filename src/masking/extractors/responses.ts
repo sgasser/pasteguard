@@ -25,6 +25,8 @@ const TEXT_KEYS = new Set([
   "commands",
   "content",
   "delta",
+  // Of tools and their parameters
+  "description",
   "diff",
   "input",
   "input_text",
@@ -51,7 +53,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function roleForText(path: Array<string | number>, inheritedRole?: string): string {
-  if (path.includes("instructions")) return "system";
+  if (path.includes("instructions") || path.at(-1) === "description") return "system";
   return inheritedRole ?? "user";
 }
 

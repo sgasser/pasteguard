@@ -481,4 +481,24 @@ describe("Responses Text Extractor", () => {
     const item = (masked.input as Array<{ arguments: string }>)[0];
     expect(item.arguments).toBe(expected);
   });
+
+  test("extracts tool descriptions with the system role, also those Codex sends in the input", () => {
+    const tool = (description: string) => ({ type: "function", name: "db7", description });
+    const request: ResponsesRequest = {
+      model: "gpt-5.5",
+      tools: [tool("Runs on db7")],
+      input: [
+        { role: "user", content: "hi" },
+        { type: "additional_tools", tools: [{ type: "namespace", tools: [tool("Also on db7")] }] },
+        { type: "mcp_list_tools", tools: [tool("MCP on db7")] },
+      ],
+    };
+    const spans = responsesExtractor.extractTexts(request);
+    expect(spans.map((span) => [span.role, span.text])).toEqual([
+      ["system", "Runs on db7"],
+      ["user", "hi"],
+      ["system", "Also on db7"],
+      ["system", "MCP on db7"],
+    ]);
+  });
 });
