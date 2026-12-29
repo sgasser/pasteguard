@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { PlaceholderContext } from "../../masking/context";
+import { createPlaceholderContext, type PlaceholderContext } from "../../masking/context";
 import {
   type OpenAIMessage,
   type OpenAIRequest,
@@ -11,6 +11,29 @@ import { openaiExtractor, remaskOpenAIToolCallArguments } from "./openai";
 /** Helper to create a minimal request from messages */
 function createRequest(messages: OpenAIMessage[]): OpenAIRequest {
   return { model: "gpt-4", messages };
+}
+
+/** Assistant message replaying one tool call with the given arguments. */
+function toolCallRequest(argumentsText: string, content: string | null = null): OpenAIRequest {
+  return createRequest([
+    {
+      role: "assistant",
+      content,
+      tool_calls: [
+        {
+          id: "call_1",
+          type: "function",
+          function: { name: "fn", arguments: argumentsText },
+        },
+      ],
+      // biome-ignore lint/suspicious/noExplicitAny: tool_calls is passthrough
+    } as any,
+  ]);
+}
+
+function toolCallArguments(request: OpenAIRequest): string {
+  // biome-ignore lint/suspicious/noExplicitAny: tool_calls is passthrough
+  return (request.messages[0] as any).tool_calls[0].function.arguments;
 }
 
 describe("OpenAI Text Extractor", () => {
@@ -663,5 +686,250 @@ describe("OpenAI Text Extractor", () => {
       expect(part.text).toBe("Hello [[PERSON_1]]");
       expect(part.custom_field).toBe("preserved");
     });
+  });
+
+  test("extracts and masks replayed tool-call arguments", () => {
+    const request = createRequest([
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id: "call_1",
+            type: "function",
+            function: { name: "send", arguments: '{"to":"alice@example.com"}' },
+          },
+        ],
+        // biome-ignore lint/suspicious/noExplicitAny: tool_calls is passthrough
+      } as any,
+    ]);
+    const spans = openaiExtractor.extractTexts(request);
+    expect(spans).toHaveLength(1);
+    expect(spans[0].role).toBe("tool");
+    expect(spans[0].text).toContain("alice@example.com");
+
+    const result = openaiExtractor.applyMasked(request, [
+      { ...spans[0], maskedText: "[[EMAIL_1]]" },
+    ]);
+    // biome-ignore lint/suspicious/noExplicitAny: tool_calls is passthrough
+    const toolCall = (result.messages[0] as any).tool_calls[0];
+    expect(toolCall.function.arguments).toBe('{"to":"[[EMAIL_1]]"}');
+  });
+
+  test("scans decoded JSON string values so unicode escapes cannot split a secret", () => {
+    const secret = `sk-${"a".repeat(24)}b${"c".repeat(10)}`;
+    const escaped = secret.replace("b", String.raw`\u0062`);
+    const request = createRequest([
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id: "call_1",
+            type: "function",
+            function: { name: "store", arguments: `{"key":"${escaped}"}` },
+          },
+        ],
+        // biome-ignore lint/suspicious/noExplicitAny: tool_calls is passthrough
+      } as any,
+    ]);
+    const spans = openaiExtractor.extractTexts(request);
+    expect(spans.map((span) => span.text)).toEqual([secret]);
+
+    const result = openaiExtractor.applyMasked(request, [
+      { ...spans[0], maskedText: "[[API_KEY_SK_1]]" },
+    ]);
+    // biome-ignore lint/suspicious/noExplicitAny: tool_calls is passthrough
+    const toolCall = (result.messages[0] as any).tool_calls[0];
+    expect(toolCall.function.arguments).toBe('{"key":"[[API_KEY_SK_1]]"}');
+  });
+
+  test("quotes placeholders replacing numeric JSON arguments", () => {
+    const request = createRequest([
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id: "call_1",
+            type: "function",
+            function: { name: "pay", arguments: '{"card":4111111111111111,"amount":10}' },
+          },
+        ],
+        // biome-ignore lint/suspicious/noExplicitAny: tool_calls is passthrough
+      } as any,
+    ]);
+    const spans = openaiExtractor.extractTexts(request);
+    expect(spans.map((span) => span.text)).toEqual(["4111111111111111", "10"]);
+
+    const result = openaiExtractor.applyMasked(request, [
+      { ...spans[0], maskedText: "[[CREDIT_CARD_1]]" },
+    ]);
+    // biome-ignore lint/suspicious/noExplicitAny: tool_calls is passthrough
+    const toolCall = (result.messages[0] as any).tool_calls[0];
+    expect(toolCall.function.arguments).toBe('{"card":"[[CREDIT_CARD_1]]","amount":10}');
+    expect(JSON.parse(toolCall.function.arguments)).toEqual({
+      card: "[[CREDIT_CARD_1]]",
+      amount: 10,
+    });
+  });
+
+  test("decodes adjacent unicode escapes in arguments that are not valid JSON", () => {
+    const secret = `sk-${"a".repeat(24)}bc${"d".repeat(9)}`;
+    const escaped = secret.replace("bc", String.raw`\u0062\u0063`);
+    // Trailing comma: no JSON leaves, so the raw-text fallback scans it.
+    const request = toolCallRequest(`{"key":"${escaped}",}`);
+    const spans = openaiExtractor.extractTexts(request);
+    expect(spans.map((span) => span.text)).toEqual([`{"key":"${secret}",}`]);
+
+    const result = openaiExtractor.applyMasked(request, [
+      { ...spans[0], maskedText: '{"key":"[[API_KEY_SK_1]]",}' },
+    ]);
+    expect(toolCallArguments(result)).toBe('{"key":"[[API_KEY_SK_1]]",}');
+
+    // An escape that must stay escaped does not swallow the next one.
+    const quoted = toolCallRequest(String.raw`{"note":"\u0022\u0062",}`);
+    expect(openaiExtractor.extractTexts(quoted).map((span) => span.text)).toEqual([
+      String.raw`{"note":"\u0022b",}`,
+    ]);
+  });
+
+  test("does not decode a literal backslash-u sequence in arguments", () => {
+    // In the serialized arguments "\\u0062" is an escaped backslash plus
+    // "u0062" — the string content is the six characters \u0062, not "b".
+    const valid = toolCallRequest(String.raw`{"note":"\\u0062"}`);
+    expect(openaiExtractor.extractTexts(valid).map((span) => span.text)).toEqual([
+      String.raw`\u0062`,
+    ]);
+
+    const invalid = toolCallRequest(String.raw`{"note":"\\u0062",}`);
+    const spans = openaiExtractor.extractTexts(invalid);
+    expect(spans.map((span) => span.text)).toEqual([String.raw`{"note":"\\u0062",}`]);
+
+    const result = openaiExtractor.applyMasked(invalid, [
+      { ...spans[0], maskedText: spans[0].text },
+    ]);
+    expect(toolCallArguments(result)).toBe(String.raw`{"note":"\\u0062",}`);
+  });
+
+  test("keeps unchanged numeric arguments numeric", () => {
+    const request = toolCallRequest('{"card": 4111111111111111, "amount": 10}');
+    const spans = openaiExtractor.extractTexts(request);
+    const result = openaiExtractor.applyMasked(
+      request,
+      spans.map((span) => ({ ...span, maskedText: span.text })),
+    );
+    expect(toolCallArguments(result)).toBe('{"card": 4111111111111111, "amount": 10}');
+  });
+
+  test("masks a bare numeric argument as a quoted placeholder", () => {
+    const request = toolCallRequest("4111111111111111");
+    const spans = openaiExtractor.extractTexts(request);
+    expect(spans.map((span) => span.text)).toEqual(["4111111111111111"]);
+
+    const masked = openaiExtractor.applyMasked(request, [
+      { ...spans[0], maskedText: "[[CREDIT_CARD_1]]" },
+    ]);
+    expect(toolCallArguments(masked)).toBe('"[[CREDIT_CARD_1]]"');
+
+    const unchanged = openaiExtractor.applyMasked(request, [
+      { ...spans[0], maskedText: spans[0].text },
+    ]);
+    expect(toolCallArguments(unchanged)).toBe("4111111111111111");
+  });
+
+  test("extracts and masks legacy function_call arguments", () => {
+    const request = createRequest([
+      {
+        role: "assistant",
+        content: null,
+        function_call: { name: "send", arguments: '{"to":"alice@example.com"}' },
+        // biome-ignore lint/suspicious/noExplicitAny: function_call is passthrough
+      } as any,
+    ]);
+    const spans = openaiExtractor.extractTexts(request);
+    expect(spans).toHaveLength(1);
+    expect(spans[0].role).toBe("tool");
+    expect(spans[0].text).toBe("alice@example.com");
+
+    const result = openaiExtractor.applyMasked(request, [
+      { ...spans[0], maskedText: "[[EMAIL_1]]" },
+    ]);
+    // biome-ignore lint/suspicious/noExplicitAny: function_call is passthrough
+    expect((result.messages[0] as any).function_call.arguments).toBe('{"to":"[[EMAIL_1]]"}');
+  });
+
+  test("masks message content alongside tool-call arguments", () => {
+    const request = toolCallRequest('{"to":"bob@example.com"}', "mail alice@example.com");
+    const spans = openaiExtractor.extractTexts(request);
+    expect(spans.map((span) => span.text)).toEqual(["mail alice@example.com", "bob@example.com"]);
+
+    const result = openaiExtractor.applyMasked(request, [
+      { ...spans[0], maskedText: "mail [[EMAIL_1]]" },
+      { ...spans[1], maskedText: "[[EMAIL_2]]" },
+    ]);
+    expect(result.messages[0].content).toBe("mail [[EMAIL_1]]");
+    expect(toolCallArguments(result)).toBe('{"to":"[[EMAIL_2]]"}');
+  });
+
+  test("decodes unicode escapes in arguments cut off inside a string", () => {
+    const request = toolCallRequest(String.raw`{"token":"sk-a\u0062c`);
+    const [span] = openaiExtractor.extractTexts(request);
+    expect(span.text).toBe('{"token":"sk-abc');
+
+    for (const cut of ["\\", String.raw`\u00`]) {
+      const cutOff = `{"token":"sk${cut}`;
+      expect(openaiExtractor.extractTexts(toolCallRequest(cutOff))[0].text).toBe(cutOff);
+    }
+  });
+
+  test("restores deprecated function_call arguments as valid JSON", () => {
+    const context = createPlaceholderContext();
+    context.mapping["[[PERSON_1]]"] = 'Ann "A" Lee';
+    const response = {
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: "assistant",
+            content: null,
+            function_call: { name: "send", arguments: '{"to":"[[PERSON_1]]"}' },
+          },
+        },
+      ],
+      // biome-ignore lint/suspicious/noExplicitAny: function_call is passthrough
+    } as any;
+    // biome-ignore lint/suspicious/noExplicitAny: function_call is passthrough
+    const message = openaiExtractor.unmaskResponse(response, context).choices[0].message as any;
+
+    expect(JSON.parse(message.function_call.arguments)).toEqual({ to: 'Ann "A" Lee' });
+    expect(message.function_call.name).toBe("send");
+  });
+
+  test("remasks known values in replayed deprecated function_call arguments", () => {
+    const context = createPlaceholderContext();
+    context.mapping["[[BEARER_TOKEN_1]]"] = "opaque-token";
+    const message = {
+      role: "assistant",
+      content: null,
+      function_call: { name: "send", arguments: '{"token":"opaque-token"}' },
+      // biome-ignore lint/suspicious/noExplicitAny: function_call is passthrough
+    } as any;
+    const result = remaskOpenAIToolCallArguments(createRequest([message]), [context]);
+
+    expect(result.messages[0]).toEqual({
+      ...message,
+      function_call: { name: "send", arguments: '{"token":"[[BEARER_TOKEN_1]]"}' },
+    });
+  });
+
+  test("keeps a masked argument whose placeholder contains the known value", () => {
+    const context = createPlaceholderContext();
+    context.mapping["[[ACME_1]]"] = "ACME";
+    const request = toolCallRequest('{"a":"[[ACME_1]]","b":"ACME"}');
+
+    expect(toolCallArguments(remaskOpenAIToolCallArguments(request, [context]))).toBe(
+      '{"a":"[[ACME_1]]","b":"[[ACME_1]]"}',
+    );
   });
 });

@@ -13,6 +13,10 @@ export interface TextSpan {
   role?: string;
   /** Scanned regardless of the scan_roles filters (e.g. telemetry). */
   alwaysScan?: boolean;
+  /** A string in the arguments of an earlier tool call. */
+  isToolInput?: boolean;
+  /** The text is serialized JSON, so known values stand in it with JSON escapes. */
+  isSerializedJson?: boolean;
 }
 
 export interface MaskedSpan {

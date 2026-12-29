@@ -7,8 +7,14 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 
 from .deterministic import detect_deterministic
+from .entities import Span
 from .merge import merge
-from .semantic_backend import backend_info, detect_semantic, load_semantic_backend
+from .semantic_backend import (
+    backend_info,
+    detect_semantic,
+    detect_semantic_many,
+    load_semantic_backend,
+)
 
 
 def _utf16_mapper(text: str):
@@ -23,11 +29,18 @@ def _utf16_mapper(text: str):
     return lambda pos: pos + bisect_left(astral, pos)
 
 
-class AnalyzeRequest(BaseModel):
-    text: str
+class AnalyzeOptions(BaseModel):
     phone_regions: list[str] | None = None
     entities: list[str] | None = None
     score_threshold: float = 0.0
+
+
+class AnalyzeRequest(AnalyzeOptions):
+    text: str
+
+
+class AnalyzeManyRequest(AnalyzeOptions):
+    texts: list[str]
 
 
 class Entity(BaseModel):
@@ -55,10 +68,20 @@ def health() -> dict[str, str]:
 
 @app.post("/analyze", response_model=list[Entity])
 def analyze(req: AnalyzeRequest) -> list[Entity]:
-    deterministic = detect_deterministic(req.text, req.phone_regions, req.entities)
-    semantic = detect_semantic(req.text, req.score_threshold)
+    return _entities(req.text, detect_semantic(req.text, req.score_threshold), req)
+
+
+@app.post("/analyze/many", response_model=list[list[Entity]])
+def analyze_many(req: AnalyzeManyRequest) -> list[list[Entity]]:
+    """The answer of /analyze for each text. Faster than one request per text."""
+    semantic = detect_semantic_many(req.texts, req.score_threshold)
+    return [_entities(text, spans, req) for text, spans in zip(req.texts, semantic, strict=True)]
+
+
+def _entities(text: str, semantic: list[Span], req: AnalyzeOptions) -> list[Entity]:
+    deterministic = detect_deterministic(text, req.phone_regions, req.entities)
     spans = merge(deterministic, semantic, req.entities, 0.0)
-    to_u16 = _utf16_mapper(req.text)
+    to_u16 = _utf16_mapper(text)
     return [
         Entity(
             entity_type=s.entity_type,

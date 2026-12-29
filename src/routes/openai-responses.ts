@@ -8,6 +8,7 @@ import { logRequest } from "../logging/logger";
 import type { PlaceholderContext } from "../masking/context";
 import {
   appendResponsesInstructions,
+  dropCodexWorkspaces,
   isResponsesFunctionCallArguments,
   type ResponsesRequest,
   type ResponsesResponse,
@@ -73,7 +74,7 @@ function registerResponsesRoute(path: "/responses" | "/responses/") {
         );
       }
     }),
-    (c) => handleResponsesRequest(c, c.req.valid("json") as ResponsesRequest),
+    (c) => handleResponsesRequest(c, dropCodexWorkspaces(c.req.valid("json") as ResponsesRequest)),
   );
 }
 
@@ -127,7 +128,7 @@ async function handleResponsesRequest(c: Context, request: ResponsesRequest) {
   }
 
   let upstreamRequest = addPlaceholderInstruction(
-    remaskKnownValues(privacy.request, secretsContext, piiContext),
+    remaskKnownValues(privacy.request, [secretsContext, piiContext]),
     appendResponsesInstructions,
     config.masking,
     { piiContext, secretsContext },
@@ -247,22 +248,34 @@ async function callOpenAIResponses(
   return response;
 }
 
-function remaskKnownValues(
+/** Masks values found elsewhere in the request also where the detector did not find them. */
+export function remaskKnownValues(
   request: ResponsesRequest,
-  ...contexts: Array<PlaceholderContext | undefined>
+  contexts: Array<PlaceholderContext | undefined>,
+  spans = responsesExtractor.extractTexts(request),
 ): ResponsesRequest {
   const replacements = new Map<string, string>();
   for (const context of contexts) {
     if (!context) continue;
     for (const [placeholder, original] of Object.entries(context.mapping)) {
-      if (original && !replacements.has(original)) replacements.set(original, placeholder);
+      const isPart = context.reverseMapping[original] !== placeholder;
+      if (original && !isPart && !replacements.has(original))
+        replacements.set(original, placeholder);
     }
   }
   if (replacements.size === 0) return request;
 
   const ordered = [...replacements].sort(([a], [b]) => b.length - a.length);
   const escapePattern = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const rawPattern = new RegExp(ordered.map(([value]) => escapePattern(value)).join("|"), "g");
+  // Placeholders match first, so that a known value such as "LOCATION" is not replaced inside them.
+  const names = contexts
+    .flatMap((context) => Object.keys(context?.mapping ?? {}))
+    .map((placeholder) => escapePattern(placeholder.slice(2, -2)));
+  const anyPlaceholder = `\\[\\[(?:${names.join("|")})\\]\\]`;
+  const placeholderPattern = new RegExp(`(${anyPlaceholder})`);
+  const createPattern = (values: string[]) =>
+    new RegExp([anyPlaceholder, ...values.map(escapePattern)].join("|"), "g");
+  const rawPattern = createPattern(ordered.map(([value]) => value));
   const serializedReplacements = new Map<string, string>();
   for (const [original, placeholder] of ordered) {
     for (const variant of [JSON.stringify(original).slice(1, -1), original]) {
@@ -270,10 +283,7 @@ function remaskKnownValues(
     }
   }
   const serializedOrdered = [...serializedReplacements].sort(([a], [b]) => b.length - a.length);
-  const serializedPattern = new RegExp(
-    serializedOrdered.map(([value]) => escapePattern(value)).join("|"),
-    "g",
-  );
+  const serializedPattern = createPattern(serializedOrdered.map(([value]) => value));
   const jsonTokenPattern =
     /"(?:\\[\s\S]|[^"\\])*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/g;
   const remaskJsonString = (token: string): string => {
@@ -294,12 +304,12 @@ function remaskKnownValues(
       const start = sourceBoundaries[match.index!];
       const end = sourceBoundaries[match.index! + match[0].length];
       remasked += token.slice(sourceIndex, start);
-      remasked += JSON.stringify(replacements.get(match[0])!).slice(1, -1);
+      remasked += JSON.stringify(replacements.get(match[0]) ?? match[0]).slice(1, -1);
       sourceIndex = end;
     }
     return remasked + token.slice(sourceIndex);
   };
-  const changed = responsesExtractor.extractTexts(request).flatMap((span) => {
+  const changed = spans.flatMap((span) => {
     let maskedText = span.text;
     if (isResponsesFunctionCallArguments(request, span.path)) {
       try {
@@ -320,13 +330,21 @@ function remaskKnownValues(
       } catch {
         maskedText = maskedText.replace(
           serializedPattern,
-          (value) => serializedReplacements.get(value)!,
+          (value) => serializedReplacements.get(value) ?? value,
         );
       }
     } else {
+      // Odd parts are placeholders, also after each replacement.
+      let parts = maskedText.split(placeholderPattern);
       for (const [original, placeholder] of ordered) {
-        maskedText = maskedText.split(original).join(placeholder);
+        if (!maskedText.includes(original)) continue;
+        parts = parts.flatMap((part, i) =>
+          i % 2
+            ? part
+            : part.split(original).flatMap((text, j) => (j ? [placeholder, text] : text)),
+        );
       }
+      maskedText = parts.join("");
     }
     return maskedText === span.text ? [] : [{ ...span, maskedText }];
   });

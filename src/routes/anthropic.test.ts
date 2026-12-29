@@ -289,6 +289,110 @@ describe("POST /anthropic/v1/messages", () => {
     });
   });
 
+  test("masks a known address in full when the detector finds only a part in a tool input", async () => {
+    const address = "Goethestraße 7a, 80336 München";
+    const userText = `Karl wohnt in der ${address}`;
+    const query = `Karl ${address}`;
+    const hit = (text: string, value: string) => ({
+      entity_type: "LOCATION",
+      start: text.indexOf(value),
+      end: text.indexOf(value) + value.length,
+      score: 0.9,
+    });
+    const spanEntities = [[hit(userText, address)], [hit(query, "80336 München")], []];
+    mockAnalyzeRequest.mockResolvedValueOnce({
+      hasPII: true,
+      spanEntities,
+      allEntities: spanEntities.flat(),
+      scanTimeMs: 2,
+    });
+
+    let upstreamBody: { messages: Array<{ content: unknown }> } | undefined;
+    globalThis.fetch = (async (_target: string | URL | Request, init?: RequestInit) => {
+      upstreamBody = JSON.parse(String(init?.body));
+      return Response.json({ type: "message", role: "assistant", content: [] });
+    }) as typeof fetch;
+
+    config.mode = "mask";
+    const response = await app.request("/anthropic/v1/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "claude-test",
+        max_tokens: 128,
+        messages: [
+          { role: "user", content: userText },
+          {
+            role: "assistant",
+            content: [
+              { type: "tool_use", id: "tool_123", name: "search", input: { filter: { q: query } } },
+            ],
+          },
+          {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "tool_123", content: "none" }],
+          },
+        ],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(upstreamBody?.messages[1].content).toMatchObject([
+      { input: { filter: { q: "Karl [[LOCATION_1]]" } } },
+    ]);
+    expect(JSON.stringify(upstreamBody)).not.toContain("Goethestraße");
+  });
+
+  test("keeps placeholders intact when a known value is part of their name", async () => {
+    const address = "Goethestraße 7a, 80336 München";
+    const input = { cmd: `echo ${address}`, note: `LOCATION: ${address}` };
+    const texts = [`Karl, ${address}`, input.cmd, input.note, "LOCATION VARCHAR(80)"];
+    const found = [address, address, address, "LOCATION"];
+    const spanEntities = texts.map((text, i) => {
+      const start = text.indexOf(found[i]);
+      return [{ entity_type: "LOCATION", start, end: start + found[i].length, score: 0.9 }];
+    });
+    mockAnalyzeRequest.mockResolvedValueOnce({
+      hasPII: true,
+      spanEntities,
+      allEntities: spanEntities.flat(),
+      scanTimeMs: 1,
+    });
+
+    let upstreamBody: { messages: Array<{ content: Array<{ input: unknown }> }> } | undefined;
+    globalThis.fetch = (async (_target: string | URL | Request, init?: RequestInit) => {
+      upstreamBody = JSON.parse(String(init?.body));
+      const content = upstreamBody?.messages[1].content;
+      return Response.json({ type: "message", role: "assistant", content });
+    }) as typeof fetch;
+
+    config.mode = "mask";
+    const response = await app.request("/anthropic/v1/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "claude-test",
+        max_tokens: 128,
+        messages: [
+          { role: "user", content: texts[0] },
+          { role: "assistant", content: [{ type: "tool_use", id: "tool_1", name: "run", input }] },
+          {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "tool_1", content: texts[3] }],
+          },
+        ],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(upstreamBody?.messages[1].content[0].input).toEqual({
+      cmd: "echo [[LOCATION_1]]",
+      note: "[[LOCATION_2]]: [[LOCATION_1]]",
+    });
+    const body = (await response.json()) as { content: Array<{ input: unknown }> };
+    expect(body.content[0].input).toEqual(input);
+  });
+
   test("masks PII in tool_addition descriptions like ordinary system text", async () => {
     const email = "jane@example.com";
     const systemText = `Contact ${email} for support`;
@@ -607,6 +711,22 @@ describe("POST /anthropic/v1/messages", () => {
     if (result.success) {
       expect((result.data.messages[1].content as unknown[]).slice(1)).toEqual(blocks);
     }
+  });
+
+  test("accepts tools defined by Anthropic, which have no input schema", () => {
+    const parse = (tool: Record<string, unknown>) =>
+      AnthropicRequestSchema.safeParse({
+        model: "claude-opus-4-8",
+        max_tokens: 64000,
+        messages: [{ role: "user", content: "Hello" }],
+        tools: [tool],
+      });
+    const search = { type: "web_search_20250305", name: "web_search", max_uses: 8 };
+
+    expect(parse(search).data?.tools).toEqual([search]);
+    expect(parse({ type: "advisor_20260301", name: "advisor" }).success).toBe(true);
+    expect(parse({ name: "query" }).success).toBe(false);
+    expect(parse({ type: "custom", name: "query" }).success).toBe(false);
   });
 
   test("rejects content block types PasteGuard does not know how to scan", () => {

@@ -1,7 +1,7 @@
 import { type AllowlistPattern, type DenylistPattern, getConfig } from "../config";
 import { HEALTH_CHECK_TIMEOUT_MS } from "../constants/timeouts";
 import { overlaps, resolveConflicts } from "../masking/conflict-resolver";
-import type { RequestExtractor } from "../masking/types";
+import type { RequestExtractor, TextSpan } from "../masking/types";
 
 export interface PIIEntity {
   entity_type: string;
@@ -164,11 +164,26 @@ export function filterAllowlistedEntities(
   });
 }
 
-interface AnalyzeRequest {
-  text: string;
-  phone_regions?: string[];
-  entities?: string[];
-  score_threshold?: number;
+// Texts of one request share the detector's timeout. These limits keep a group about as
+// much work as one longer message.
+const GROUP_MAX_TEXTS = 32;
+const GROUP_MAX_CHARS = 8000;
+
+/** Split texts into groups for one detector request each. A longer text gets its own. */
+function groupTexts(texts: string[]): string[][] {
+  const groups: string[][] = [];
+  let chars = 0;
+  for (const text of texts) {
+    const group = groups[groups.length - 1];
+    if (group && group.length < GROUP_MAX_TEXTS && chars + text.length <= GROUP_MAX_CHARS) {
+      group.push(text);
+      chars += text.length;
+    } else {
+      groups.push([text]);
+      chars = text.length;
+    }
+  }
+  return groups;
 }
 
 export interface PIIDetectionResult {
@@ -195,17 +210,55 @@ export class PIIDetector {
   }
 
   async detectPII(text: string): Promise<PIIEntity[]> {
-    const analyzeEndpoint = `${this.detectorUrl}/analyze`;
+    // The detector fails on half of an emoji; U+FFFD has the same length, so offsets still fit.
+    const response = await this.post("/analyze", { text: text.toWellFormed() });
+    return (await response.json()) as PIIEntity[];
+  }
 
-    const request: AnalyzeRequest = {
-      text,
+  /** Same result as detectPII for each text, in fewer detector requests. */
+  async detectPIIMany(texts: string[]): Promise<PIIEntity[][]> {
+    const results: PIIEntity[][] = [];
+    for (const group of groupTexts(texts)) {
+      results.push(...(await this.detectGroup(group)));
+    }
+    return results;
+  }
+
+  private async detectGroup(texts: string[]): Promise<PIIEntity[][]> {
+    if (texts.length > 1) {
+      const wellFormed = texts.map((text) => text.toWellFormed());
+      const response = await this.post("/analyze/many", { texts: wellFormed }, [404]);
+      if (response.ok) {
+        const results = (await response.json()) as PIIEntity[][];
+        // A missing answer would let a text through unmasked.
+        if (!Array.isArray(results) || results.length !== texts.length) {
+          throw new Error(`Detector API error: expected ${texts.length} results`);
+        }
+        return results;
+      }
+      // A detector of an older version or by someone else knows only /analyze.
+      await response.body?.cancel();
+    }
+
+    const results: PIIEntity[][] = [];
+    for (const text of texts) results.push(await this.detectPII(text));
+    return results;
+  }
+
+  private async post(
+    path: string,
+    body: { text: string } | { texts: string[] },
+    acceptedErrors: number[] = [],
+  ): Promise<Response> {
+    const request = {
+      ...body,
       phone_regions: this.phoneRegions,
       entities: this.entityTypes,
       score_threshold: this.scoreThreshold,
     };
 
     try {
-      const response = await fetch(analyzeEndpoint, {
+      const response = await fetch(`${this.detectorUrl}${path}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -215,14 +268,14 @@ export class PIIDetector {
           this.detectorTimeoutMs > 0 ? AbortSignal.timeout(this.detectorTimeoutMs) : undefined,
       });
 
-      if (!response.ok) {
+      if (!response.ok && !acceptedErrors.includes(response.status)) {
         const errorText = await response.text();
         throw new Error(
           `Detector API error: ${response.status} ${response.statusText} - ${errorText}`,
         );
       }
 
-      return (await response.json()) as PIIEntity[];
+      return response;
     } catch (error) {
       if (error instanceof Error) {
         if (error.message.includes("fetch")) {
@@ -271,6 +324,16 @@ export class PIIDetector {
     const allowlist = config.masking.allowlist;
     const denylist = config.masking.denylist;
 
+    const inRoles = (span: TextSpan, roles: Set<string>) =>
+      span.alwaysScan || (!!span.role && roles.has(span.role));
+    const detectorSpans = config.pii_detection.enabled
+      ? spans.filter((span) => span.text && inRoles(span, scanRoles))
+      : [];
+    // Traces repeat the same names and attribute values in every span; ask the detector once per text.
+    const texts = [...new Set(detectorSpans.map((span) => span.text))];
+    const detected = await this.detectPIIMany(texts);
+    const detectedByText = new Map(texts.map((text, i) => [text, detected[i]]));
+
     const spanEntities: PIIEntity[][] = [];
     for (const span of spans) {
       if (!span.text) {
@@ -278,8 +341,8 @@ export class PIIDetector {
         continue;
       }
 
-      const inScanRoles = span.alwaysScan || (!!span.role && scanRoles.has(span.role));
-      const inDenylistRoles = span.alwaysScan || (!!span.role && denylistRoles.has(span.role));
+      const inScanRoles = inRoles(span, scanRoles);
+      const inDenylistRoles = inRoles(span, denylistRoles);
 
       if (!inScanRoles && !inDenylistRoles) {
         spanEntities.push([]);
@@ -289,8 +352,7 @@ export class PIIDetector {
       const denylistedEntities = inDenylistRoles
         ? findDenylistedEntities(span.text, denylist, knownPlaceholders)
         : [];
-      const detectedEntities =
-        config.pii_detection.enabled && inScanRoles ? await this.detectPII(span.text) : [];
+      const detectedEntities = (inScanRoles && detectedByText.get(span.text)) || [];
       const uncoveredEntities = subtractPlaceholderOverlaps(
         span.text,
         detectedEntities,

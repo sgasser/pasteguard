@@ -60,9 +60,18 @@ function remaskAnthropicToolInput(
     const replacements = contexts
       .flatMap((context) => (context ? Object.entries(context.mapping) : []))
       .sort(([, left], [, right]) => right.length - left.length);
+    const placeholders = replacements.map(([placeholder]) => placeholder);
 
     for (const [placeholder, original] of replacements) {
-      if (original) result = result.split(original).join(placeholder);
+      if (!original || !result.includes(original)) continue;
+      // A known value such as "LOCATION" is part of placeholder names and is not replaced inside them.
+      const isInName = placeholders.some((name) => name.includes(original));
+      const parts = isInName ? result.split(/(\[\[[^[\]]+\]\])/) : [result];
+      result = parts
+        .map((part) =>
+          placeholders.includes(part) ? part : part.split(original).join(placeholder),
+        )
+        .join("");
     }
 
     return result;
@@ -168,6 +177,64 @@ function extractBlockText(block: ContentBlock): string {
     }
   }
   return "";
+}
+
+/**
+ * String leaves of a replayed tool_use input, in walk order. Remasking
+ * only restores placeholders for values already known from this request,
+ * so a value that appears first (or only) in the input would otherwise
+ * be forwarded unscanned; the leaves are scanned under the tool role,
+ * like tool_result content.
+ */
+/**
+ * A numeric leaf long enough to be a card, phone, or account number.
+ * Small numbers (counts, ports, years) are not scanned, and an unchanged
+ * scanned number keeps its numeric type in withMaskedToolInputLeaves.
+ */
+function isScannableNumber(value: unknown): value is number {
+  return typeof value === "number" && /^-?\d{9,}$/.test(String(value));
+}
+
+function toolInputStringLeaves(value: unknown, leaves: string[] = []): string[] {
+  if (typeof value === "string") {
+    if (value) leaves.push(value);
+  } else if (isScannableNumber(value)) {
+    leaves.push(String(value));
+  } else if (Array.isArray(value)) {
+    for (const item of value) toolInputStringLeaves(item, leaves);
+  } else if (value !== null && typeof value === "object") {
+    for (const item of Object.values(value)) toolInputStringLeaves(item, leaves);
+  }
+  return leaves;
+}
+
+function withMaskedToolInputLeaves(
+  value: unknown,
+  masked: Map<number, string>,
+  counter: { next: number },
+): unknown {
+  if (typeof value === "string") {
+    if (!value) return value;
+    const index = counter.next++;
+    return masked.get(index) ?? value;
+  }
+  if (isScannableNumber(value)) {
+    const index = counter.next++;
+    const replacement = masked.get(index);
+    return replacement === undefined || replacement === String(value) ? value : replacement;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => withMaskedToolInputLeaves(item, masked, counter));
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        key,
+        withMaskedToolInputLeaves(item, masked, counter),
+      ]),
+    );
+  }
+  return value;
 }
 
 /** Appends to the system prompt; a block list gets a new block so existing cache breakpoints still match. */
@@ -280,6 +347,18 @@ export const anthropicExtractor: RequestExtractor<AnthropicRequest, AnthropicRes
                 role: msg.role,
               });
             }
+          } else if (block.type === "tool_use") {
+            toolInputStringLeaves((block as ToolUseBlock).input).forEach((text, leafIdx) => {
+              spans.push({
+                text,
+                path: `messages[${msgIdx}].content[${partIdx}].input`,
+                messageIndex: msgIdx,
+                partIndex: partIdx,
+                nestedPartIndex: leafIdx,
+                role: "tool",
+                isToolInput: true,
+              });
+            });
           } else if (block.type === "tool_result") {
             const toolResult = block as ToolResultBlock;
             if (typeof toolResult.content === "string") {
@@ -379,6 +458,21 @@ export const anthropicExtractor: RequestExtractor<AnthropicRequest, AnthropicRes
           if (block.type === "tool_addition") {
             const span = partSpans.find((s) => s.nestedPartIndex === undefined);
             if (span) return withToolAdditionDescription(block, span.maskedText);
+          }
+          if (block.type === "tool_use") {
+            const masked = new Map(
+              partSpans
+                .filter((s) => s.nestedPartIndex !== undefined)
+                .map((s) => [s.nestedPartIndex as number, s.maskedText]),
+            );
+            if (masked.size > 0) {
+              return {
+                ...block,
+                input: withMaskedToolInputLeaves((block as ToolUseBlock).input, masked, {
+                  next: 0,
+                }) as Record<string, unknown>,
+              };
+            }
           }
           if (block.type === "tool_result") {
             const toolResult = block as ToolResultBlock;

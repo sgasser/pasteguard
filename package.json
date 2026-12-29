@@ -1,6 +1,6 @@
 {
   "name": "pasteguard",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Privacy proxy for LLMs. Masks personal data and secrets before sending to your provider.",
   "type": "module",
   "main": "src/index.ts",
@@ -19,9 +19,9 @@
   "dependencies": {
     "@hono/zod-validator": "^0.9.1",
     "@tailwindcss/postcss": "^4.3.5",
-    "hono": "^4.13.26",
+    "hono": "^4.13.27",
     "hono-tailwind": "^3.0.1",
-    "kysely": "^0.29.9",
+    "kysely": "^0.29.10",
     "pg": "^8.23.1",
     "protobufjs": "^8.8.1",
     "tailwindcss": "^4.3.5",
@@ -32,7 +32,7 @@
     "@biomejs/biome": "^2.6.11",
     "@types/bun": "latest",
     "@types/pg": "^8.23.1",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "overrides": {
     "postcss": "8.5.32"

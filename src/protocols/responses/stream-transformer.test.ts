@@ -582,4 +582,48 @@ describe("createResponsesUnmaskingStream", () => {
     expect((timeline[0] as Record<string, unknown>).delta).toBe('{"name":"[[PERSON');
     expect(timeline.at(-1)).toBe("[DONE]");
   });
+
+  test("restores complete fields without the text held back from a delta", async () => {
+    const piiContext = context({ "[[PERSON_1]]": "Ann" });
+    const code = 'print("[[PERSON_1]]") # [';
+    const item = { type: "code_interpreter_call", id: "ci_1", code };
+    const source = createSSEStream([
+      dataEvent({
+        type: "response.code_interpreter_call_code.delta",
+        item_id: "ci_1",
+        delta: code,
+      }),
+      dataEvent({ type: "response.code_interpreter_call_code.done", item_id: "ci_1", code }),
+      dataEvent({ type: "response.output_item.done", output_index: 0, item }),
+      dataEvent({ type: "response.completed", response: { output: [item] } }),
+    ]);
+
+    const events = dataEvents(
+      await consumeStream(createResponsesUnmaskingStream(source, piiContext, defaultConfig)),
+    );
+
+    const restored = 'print("Ann") # [';
+    expect(events[1].code).toBe(restored);
+    expect(events[2].item).toEqual({ ...item, code: restored });
+    expect(events[3].response).toEqual({ output: [{ ...item, code: restored }] });
+  });
+
+  test("buffers placeholders split across structured shell output deltas", async () => {
+    const piiContext = context({ "[[EMAIL_ADDRESS_1]]": "jane@example.com" });
+    const shellDelta = (stdout: string) =>
+      dataEvent({
+        type: "response.shell_call_output_content.delta",
+        item_id: "s1",
+        delta: { stdout },
+      });
+    const source = createSSEStream([shellDelta("mail [[EMAIL_"), shellDelta("ADDRESS_1]] ok")]);
+
+    const events = dataEvents(
+      await consumeStream(createResponsesUnmaskingStream(source, piiContext, defaultConfig)),
+    );
+
+    expect(events.map((event) => (event.delta as { stdout: string }).stdout).join("")).toBe(
+      "mail jane@example.com ok",
+    );
+  });
 });
