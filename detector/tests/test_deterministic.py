@@ -268,6 +268,46 @@ def test_credit_card_invalid_luhn_rejected():
     assert all(t != CREDIT_CARD for t, _ in types_texts("Card: 4111 1111 1111 1112"))
 
 
+def test_credit_card_followed_by_expiry_and_cvv():
+    # The digits after the card must not be read as part of its number.
+    for card in [
+        "4111 1111 1111 1111",
+        "4111-1111-1111-1111",
+        "4111111111111111",
+        "3782 822463 10005",
+        "3056 930902 5904",
+        "6205 5000 0000 0000 004",
+    ]:
+        for after in ["12/27", "12/27 123", "12/2027", "12-27 123", "1227 123"]:
+            assert types_texts(f"Card {card} {after} ok") == [(CREDIT_CARD, card)]
+
+
+def test_credit_card_preceded_by_other_number():
+    for before in ["2", "Order 10482", "2026-12-29", "5000"]:
+        for card in ["4111 1111 1111 1111", "4111111111111111"]:
+            assert types_texts(f"{before} {card}") == [(CREDIT_CARD, card)]
+
+
+def test_credit_card_two_in_a_row():
+    assert types_texts("4111 1111 1111 1111 5555 5555 5555 4444") == [
+        (CREDIT_CARD, "4111 1111 1111 1111"),
+        (CREDIT_CARD, "5555 5555 5555 4444"),
+    ]
+
+
+def test_credit_card_19_digits_keeps_last_group():
+    assert types_texts("Card 6205 5000 0000 0000 004") == [(CREDIT_CARD, "6205 5000 0000 0000 004")]
+
+
+def test_credit_card_invalid_luhn_next_to_expiry_rejected():
+    assert types_texts("Card 4111 1111 1111 1112 12/27 123") == []
+
+
+def test_credit_card_not_built_from_list_of_numbers():
+    # The first three numbers together are 15 digits and pass Luhn.
+    assert types_texts("Orders 10483 10484 10487 10492") == []
+
+
 # --- Phone (VALID leniency: no FP on long ID digit runs) ---
 def test_phone_german_national():
     assert (PHONE_NUMBER, "0171-1234567") in types_texts("Telefon 0171-1234567", ["DE"])

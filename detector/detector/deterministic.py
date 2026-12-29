@@ -49,7 +49,19 @@ _IPV4_RE = re.compile(r"(?<![0-9A-Za-z_.])(?:\d{1,3}\.){3}\d{1,3}(?![0-9A-Za-z_]
 _IBAN_RE = re.compile(
     r"(?<![A-Za-z0-9])[A-Za-z]{2}[0-9]{2}(?:[ ]?[A-Za-z0-9]){11,30}(?![A-Za-z0-9])"
 )
-_CC_RE = re.compile(r"(?<![\d])(?:\d[ \-]?){13,19}(?<![\s\-])(?!\d)")
+# A run of 13 to 19 digits as a whole, so a match never ends inside a list of numbers.
+_CC_RE = re.compile(r"(?<!\d)(?<!\d[ \-])(?:\d[ \-]?){13,19}(?<![\s\-])(?![ \-]?\d)")
+# A card with other numbers beside it ("4111 1111 1111 1111 12/27"). Only its shape
+# tells it apart: a first digit used by card networks, then 4-4-4-4, 4-6-5 (Amex),
+# 4-6-4 (Diners) or no separators. `tail` is the last group of a 19-digit card, or a
+# number after the card such as the CVV. Overlapping (lookahead) candidates, so a
+# number before the card can't hide it.
+_CC_IN_RUN_RE = re.compile(
+    r"(?<!\d)(?=(?P<card>(?=[3-6]|2[2-7])"
+    r"(?:\d{4}(?:[ \-]\d{4}){3}(?P<tail>[ \-]\d{3}(?!\d))?"
+    r"|\d{4}[ \-]\d{6}[ \-]\d{4,5}"
+    r"|\d{13,19}))(?!\d))"
+)
 # IPv6: generous candidate (hex/colon/dot) gated by Python's ipaddress parser.
 # ASCII-only boundaries for the same CJK reason as _IPV4_RE.
 _IPV6_RE = re.compile(r"(?<![0-9A-Za-z_:.])[0-9A-Fa-f.:]{2,45}(?![0-9A-Za-z_:.])")
@@ -136,12 +148,22 @@ def _cn_resident_id(text: str) -> list[Span]:
     ]
 
 
+def _passes_luhn(candidate: str) -> bool:
+    return _luhn.is_valid(re.sub(r"[ \-]", "", candidate))
+
+
 def _credit_card(text: str) -> list[Span]:
-    out: list[Span] = []
-    for m in _CC_RE.finditer(text):
-        digits = re.sub(r"[ \-]", "", m.group())
-        if 13 <= len(digits) <= 19 and _luhn.is_valid(digits):
-            out.append(Span(CREDIT_CARD, m.start(), m.end(), 1.0))
+    out = [
+        Span(CREDIT_CARD, m.start(), m.end(), 1.0)
+        for m in _CC_RE.finditer(text)
+        if _passes_luhn(m.group())
+    ]
+    for m in _CC_IN_RUN_RE.finditer(text):
+        card, tail = m.group("card"), m.group("tail") or ""
+        for candidate in (card, card.removesuffix(tail)):
+            if _passes_luhn(candidate):
+                out.append(Span(CREDIT_CARD, m.start(), m.start() + len(candidate), 1.0))
+                break
     return out
 
 
