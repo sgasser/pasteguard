@@ -1253,4 +1253,22 @@ describe("Anthropic Text Extractor", () => {
       nested: ["[[MASK_3]]", "[[MASK_4]]", 12345678],
     });
   });
+
+  test("leaves signed thinking unchanged", () => {
+    const thinking = "Consider alice@example.com";
+    const request = createRequest([
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking, signature: "sig" },
+          { type: "thinking", thinking },
+          { type: "text", text: "Hello alice@example.com" },
+        ],
+      },
+    ]);
+    expect(anthropicExtractor.extractTexts(request).map((span) => span.path)).toEqual([
+      "messages[0].content[1].thinking",
+      "messages[0].content[2].text",
+    ]);
+  });
 });

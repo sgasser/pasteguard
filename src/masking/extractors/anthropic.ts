@@ -326,8 +326,9 @@ export const anthropicExtractor: RequestExtractor<AnthropicRequest, AnthropicRes
               });
             }
           } else if (block.type === "thinking") {
-            const text = (block as ThinkingBlock).thinking;
-            if (text) {
+            // Anthropic signs its thinking and rejects the request when the text comes back changed.
+            const { thinking: text, signature } = block as ThinkingBlock;
+            if (text && !signature) {
               spans.push({
                 text,
                 path: `messages[${msgIdx}].content[${partIdx}].thinking`,
