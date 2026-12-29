@@ -64,6 +64,12 @@ def test_painting_replaces_the_word_and_nothing_else(colors):
     assert read(blank)[0].split() == ["Owner", "called"]
 
 
+def test_a_zero_in_a_word_of_capitals_becomes_a_letter():
+    assert _correct("DB_PASSW" + "0RD=x0Y") == "DB_PASSW" + "ORD=x0Y"
+    for word in ("A100", "X00", "K8S0", "abc0def", "USB3.0", "2026"):
+        assert _correct(word) == word
+
+
 def test_look_alike_characters_are_corrected_in_addresses_only():
     assert _correct("1O.42.l2.3I") == ".".join(["10", "42", "12", "31"])
     assert _correct("oO:11:22:aB:cl:3S") == "00:11:22:aB:c1:35"

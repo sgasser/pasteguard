@@ -31,6 +31,8 @@ _reader = RapidOCR(
 _ADDRESS_RE = re.compile(r"[\w|]+(?:[.,:-][\w|]+){2,}")
 _NOT_IN_ADDRESS_RE = re.compile(r"[^0-9a-fA-F.,:\-OoQlIi|SsZz]")
 _AS_DIGITS = str.maketrans("OoQlIi|SsZz", "00011115522")
+# A word of capitals with a zero, such as PASSW0RD, which was an O.
+_CAPITALS_RE = re.compile(r"(?<![A-Za-z0-9])(?=(?:[0_]*[A-Z]){3})[A-Z_0]+(?![A-Za-z0-9])")
 
 
 @dataclass
@@ -69,6 +71,7 @@ def read_text(pixels: np.ndarray) -> tuple[str, list[dict]]:
 def _correct(word: str) -> str:
     # Offsets are counted in UTF-16 by the proxy. Without rare characters that is the same as here.
     word = re.sub(r"[^\u0000-\uffff]", "?", word)
+    word = _CAPITALS_RE.sub(lambda match: match[0].replace("0", "O"), word)
     return _ADDRESS_RE.sub(lambda match: _correct_address(match[0]), word)
 
 
