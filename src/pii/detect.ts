@@ -164,6 +164,47 @@ export function filterAllowlistedEntities(
   });
 }
 
+/** In JSON or a command a line break is written as "\\n", directly before the next word. */
+const WORD = /(?:\\[nrt])?([\p{L}\p{M}\p{N}]+)/gu;
+const WORD_START = /^[\p{L}\p{M}\p{N}]+/u;
+
+/** A single word or a city can be an ordinary word elsewhere, so only full names and addresses count. */
+function isDistinctive({ entity_type }: PIIEntity, value: string): boolean {
+  if (!/\S\s+\S/.test(value)) return false;
+  return entity_type === "PERSON" || (entity_type === "LOCATION" && /\d/.test(value));
+}
+
+/**
+ * Adds the names and addresses that the detector found in an earlier text or elsewhere in the same
+ * one. It recognizes them by the words around them and misses them in a table or a log. Earlier
+ * texts stay as they are: they were sent before, and a change would break the prompt cache.
+ */
+function addKnownValues(texts: string[], spanEntities: PIIEntity[][]): PIIEntity[][] {
+  // By first word, so that the time does not grow with the number of values.
+  const known = new Map<string, Map<string, PIIEntity>>();
+
+  return texts.map((text, i) => {
+    for (const entity of spanEntities[i]) {
+      const value = text.slice(entity.start, entity.end);
+      const first = WORD_START.exec(value)?.[0];
+      if (!first || !isDistinctive(entity, value)) continue;
+      known.set(first, (known.get(first) ?? new Map()).set(value, entity));
+    }
+    if (known.size === 0) return spanEntities[i];
+
+    const repeated: PIIEntity[] = [];
+    for (const match of text.matchAll(WORD)) {
+      const start = match.index + match[0].length - match[1].length;
+      for (const [value, entity] of known.get(match[1]) ?? []) {
+        const end = start + value.length;
+        if (!text.startsWith(value, start) || WORD_START.test(text.slice(end, end + 2))) continue;
+        repeated.push({ ...entity, start, end });
+      }
+    }
+    return mergeDenylistEntities(spanEntities[i], repeated);
+  });
+}
+
 // Texts of one request share the detector's timeout. These limits keep a group about as
 // much work as one longer message.
 const GROUP_MAX_TEXTS = 32;
@@ -334,10 +375,10 @@ export class PIIDetector {
     const detected = await this.detectPIIMany(texts);
     const detectedByText = new Map(texts.map((text, i) => [text, detected[i]]));
 
-    const spanEntities: PIIEntity[][] = [];
+    const foundEntities: PIIEntity[][] = [];
     for (const span of spans) {
       if (!span.text) {
-        spanEntities.push([]);
+        foundEntities.push([]);
         continue;
       }
 
@@ -345,7 +386,7 @@ export class PIIDetector {
       const inDenylistRoles = inRoles(span, denylistRoles);
 
       if (!inScanRoles && !inDenylistRoles) {
-        spanEntities.push([]);
+        foundEntities.push([]);
         continue;
       }
 
@@ -359,9 +400,11 @@ export class PIIDetector {
         knownPlaceholders,
       );
       const filteredEntities = filterAllowlistedEntities(span.text, uncoveredEntities, allowlist);
-      spanEntities.push(mergeDenylistEntities(filteredEntities, denylistedEntities));
+      foundEntities.push(mergeDenylistEntities(filteredEntities, denylistedEntities));
     }
 
+    const scannedTexts = spans.map((span) => (inRoles(span, scanRoles) ? span.text : ""));
+    const spanEntities = addKnownValues(scannedTexts, foundEntities);
     const allEntities = spanEntities.flat();
 
     return {

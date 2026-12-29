@@ -151,6 +151,10 @@ pii_detection:
 
 If `scan_roles` is set, PasteGuard scans exactly those roles.
 
+The detector recognizes a name by the words around it and can miss it in a table or a log. A full
+name or a street address that it found once is therefore also masked in all later texts of the
+request that belong to a scanned role.
+
 ## Denylist Scan Roles
 
 `scan_roles` gates the detector, which is the expensive part: a large system prompt can take tens
