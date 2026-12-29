@@ -1185,9 +1185,9 @@ describe("Anthropic Text Extractor", () => {
 
     const masked = anthropicExtractor.applyMasked(
       toolResult("Jane"),
-      spans.map((span) => ({ ...span, maskedText: span.text.replace("Jane", "Jane") })),
+      spans.map((span) => ({ ...span, maskedText: span.text.replace("Jane", "[[PERSON_1]]") })),
     );
-    expect(masked).toEqual(toolResult("Jane"));
+    expect(masked).toEqual(toolResult("[[PERSON_1]]"));
   });
 
   test("masks the descriptions of tools and their parameters with the system role", () => {
