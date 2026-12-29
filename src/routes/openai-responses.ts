@@ -258,7 +258,9 @@ export function remaskKnownValues(
   for (const context of contexts) {
     if (!context) continue;
     for (const [placeholder, original] of Object.entries(context.mapping)) {
-      if (original && !replacements.has(original)) replacements.set(original, placeholder);
+      const isPart = context.reverseMapping[original] !== placeholder;
+      if (original && !isPart && !replacements.has(original))
+        replacements.set(original, placeholder);
     }
   }
   if (replacements.size === 0) return request;
