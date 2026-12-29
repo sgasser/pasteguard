@@ -1,13 +1,21 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { HTTPException } from "hono/http-exception";
 import { getConfig } from "../config";
-import { PrivacyPipelineDetectionError, processPrivacyPipeline } from "../privacy/pipeline";
+import * as detect from "../pii/detect";
 import type { AnthropicRequest } from "../providers/anthropic/types";
 import type { OpenAIRequest } from "../providers/openai/types";
 import { anthropicExtractor } from "./extractors/anthropic";
 import { openaiExtractor } from "./extractors/openai";
 import { type ResponsesRequest, responsesExtractor } from "./extractors/responses";
 import type { RequestExtractor } from "./types";
+
+// Other test files replace the detector for the whole process.
+const { PIIDetector } = detect;
+mock.module("../pii/detect", () => ({ ...detect, getPIIDetector: () => new PIIDetector() }));
+
+const { PrivacyPipelineDetectionError, processPrivacyPipeline } = await import(
+  "../privacy/pipeline"
+);
 
 const originalFetch = globalThis.fetch;
 const NAME = "Ada Byte";
