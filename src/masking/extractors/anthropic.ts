@@ -17,14 +17,17 @@ import type {
   ContentBlock,
   TextBlock,
   ThinkingBlock,
-  ToolAdditionBlock,
   ToolResultBlock,
   ToolUseBlock,
 } from "../../providers/anthropic/types";
 import type { MaskedSpan, RequestExtractor, TextSpan } from "../types";
+import { isContentText, isDescription, mapTexts } from "./map-texts";
 
 /** System content uses messageIndex -1 */
 const SYSTEM_MESSAGE_INDEX = -1;
+
+/** Tool definitions use messageIndex -2 */
+const TOOLS_MESSAGE_INDEX = -2;
 
 export function unmaskAnthropicToolInput(
   value: unknown,
@@ -129,35 +132,10 @@ export function remaskAnthropicToolUseHistory(
   };
 }
 
-/** Path of the free-text description in a tool_addition block that defines a tool */
-const TOOL_ADDITION_DESCRIPTION_PATH = "tool.definition.description";
-
-/**
- * Description of a tool defined inline by a tool_addition block.
- * Tool references carry only a name, so they have nothing to scan.
- */
-function toolAdditionDescription(block: ContentBlock): string {
-  if (block.type !== "tool_addition") return "";
-  const { tool } = block;
-  return tool.type === "tool_definition" ? (tool.definition.description ?? "") : "";
-}
-
-function withToolAdditionDescription(
-  block: ToolAdditionBlock,
-  description: string,
-): ToolAdditionBlock {
-  const { tool } = block;
-  if (tool.type !== "tool_definition") return block;
-  return { ...block, tool: { ...tool, definition: { ...tool.definition, description } } };
-}
-
 /**
  * Extract text from a single content block
  */
 function extractBlockText(block: ContentBlock): string {
-  if (block.type === "tool_addition") {
-    return toolAdditionDescription(block);
-  }
   if (block.type === "text") {
     return (block as TextBlock).text;
   }
@@ -256,6 +234,27 @@ export function appendAnthropicSystemText(
 export const anthropicExtractor: RequestExtractor<AnthropicRequest, AnthropicResponse> = {
   extractTexts(request: AnthropicRequest): TextSpan[] {
     const spans: TextSpan[] = [];
+    const addTexts = (
+      value: unknown,
+      isText: (key: string) => boolean,
+      path: string,
+      position: Omit<TextSpan, "text" | "path">,
+    ) =>
+      mapTexts(
+        value,
+        isText,
+        (text, textPath) => {
+          spans.push({ text, path: textPath, ...position });
+          return text;
+        },
+        path,
+      );
+
+    // Descriptions of tools and of their parameters
+    (request.tools ?? []).forEach((tool, partIndex) => {
+      const position = { messageIndex: TOOLS_MESSAGE_INDEX, partIndex, role: "system" };
+      addTexts(tool, isDescription, `tools[${partIndex}]`, position);
+    });
 
     // Extract system text (messageIndex: -1)
     if (request.system) {
@@ -272,16 +271,19 @@ export const anthropicExtractor: RequestExtractor<AnthropicRequest, AnthropicRes
       } else if (Array.isArray(request.system)) {
         for (let partIdx = 0; partIdx < request.system.length; partIdx++) {
           const block = request.system[partIdx];
+          if (block.type === "tool_addition") {
+            const position = {
+              messageIndex: SYSTEM_MESSAGE_INDEX,
+              partIndex: partIdx,
+              role: "system",
+            };
+            addTexts(block.tool, isDescription, `system[${partIdx}].tool`, position);
+            continue;
+          }
           const text = extractBlockText(block);
           if (text) {
             const pathSuffix =
-              block.type === "text"
-                ? "text"
-                : block.type === "thinking"
-                  ? "thinking"
-                  : block.type === "tool_addition"
-                    ? TOOL_ADDITION_DESCRIPTION_PATH
-                    : null;
+              block.type === "text" ? "text" : block.type === "thinking" ? "thinking" : null;
             if (pathSuffix) {
               spans.push({
                 text,
@@ -337,16 +339,11 @@ export const anthropicExtractor: RequestExtractor<AnthropicRequest, AnthropicRes
               });
             }
           } else if (block.type === "tool_addition") {
-            const text = toolAdditionDescription(block);
-            if (text) {
-              spans.push({
-                text,
-                path: `messages[${msgIdx}].content[${partIdx}].${TOOL_ADDITION_DESCRIPTION_PATH}`,
-                messageIndex: msgIdx,
-                partIndex: partIdx,
-                role: msg.role,
-              });
-            }
+            addTexts(block.tool, isDescription, `messages[${msgIdx}].content[${partIdx}].tool`, {
+              messageIndex: msgIdx,
+              partIndex: partIdx,
+              role: msg.role,
+            });
           } else if (block.type === "tool_use") {
             toolInputStringLeaves((block as ToolUseBlock).input).forEach((text, leafIdx) => {
               spans.push({
@@ -373,20 +370,18 @@ export const anthropicExtractor: RequestExtractor<AnthropicRequest, AnthropicRes
               }
             } else if (Array.isArray(toolResult.content)) {
               for (let nestedIdx = 0; nestedIdx < toolResult.content.length; nestedIdx++) {
-                const nestedBlock = toolResult.content[nestedIdx];
-                if (nestedBlock.type === "text") {
-                  const text = (nestedBlock as TextBlock).text;
-                  if (text) {
-                    spans.push({
-                      text,
-                      path: `messages[${msgIdx}].content[${partIdx}].content[${nestedIdx}].text`,
-                      messageIndex: msgIdx,
-                      partIndex: partIdx,
-                      nestedPartIndex: nestedIdx,
-                      role: "tool",
-                    });
-                  }
-                }
+                // Text blocks, and the texts of documents and search results
+                addTexts(
+                  toolResult.content[nestedIdx],
+                  isContentText,
+                  `messages[${msgIdx}].content[${partIdx}].content[${nestedIdx}]`,
+                  {
+                    messageIndex: msgIdx,
+                    partIndex: partIdx,
+                    nestedPartIndex: nestedIdx,
+                    role: "tool",
+                  },
+                );
               }
             }
           }
@@ -398,6 +393,10 @@ export const anthropicExtractor: RequestExtractor<AnthropicRequest, AnthropicRes
   },
 
   applyMasked(request: AnthropicRequest, maskedSpans: MaskedSpan[]): AnthropicRequest {
+    const maskedByPath = new Map(maskedSpans.map((span) => [span.path, span.maskedText]));
+    const maskTexts = <T>(value: T, isText: (key: string) => boolean, path: string): T =>
+      mapTexts(value, isText, (text, textPath) => maskedByPath.get(textPath) ?? text, path);
+
     // Separate system spans from message spans
     const systemSpans = maskedSpans.filter((s) => s.messageIndex === SYSTEM_MESSAGE_INDEX);
     const messageSpans = maskedSpans.filter((s) => s.messageIndex >= 0);
@@ -422,7 +421,10 @@ export const anthropicExtractor: RequestExtractor<AnthropicRequest, AnthropicRes
             return { ...block, thinking: span.maskedText };
           }
           if (block.type === "tool_addition") {
-            return withToolAdditionDescription(block, span.maskedText);
+            return {
+              ...block,
+              tool: maskTexts(block.tool, isDescription, `system[${partIdx}].tool`),
+            };
           }
           return block;
         });
@@ -456,8 +458,8 @@ export const anthropicExtractor: RequestExtractor<AnthropicRequest, AnthropicRes
             if (span) return { ...block, thinking: span.maskedText };
           }
           if (block.type === "tool_addition") {
-            const span = partSpans.find((s) => s.nestedPartIndex === undefined);
-            if (span) return withToolAdditionDescription(block, span.maskedText);
+            const path = `messages[${msgIdx}].content[${partIdx}].tool`;
+            return { ...block, tool: maskTexts(block.tool, isDescription, path) };
           }
           if (block.type === "tool_use") {
             const masked = new Map(
@@ -481,14 +483,8 @@ export const anthropicExtractor: RequestExtractor<AnthropicRequest, AnthropicRes
               if (span) return { ...block, content: span.maskedText };
             }
             if (Array.isArray(toolResult.content)) {
-              const maskedNestedContent = toolResult.content.map((nestedBlock, nestedIdx) => {
-                const span = partSpans.find((s) => s.nestedPartIndex === nestedIdx);
-                if (span && nestedBlock.type === "text") {
-                  return { ...nestedBlock, text: span.maskedText };
-                }
-                return nestedBlock;
-              });
-              return { ...block, content: maskedNestedContent };
+              const path = `messages[${msgIdx}].content[${partIdx}].content`;
+              return { ...block, content: maskTexts(toolResult.content, isContentText, path) };
             }
           }
           return block;
@@ -499,7 +495,12 @@ export const anthropicExtractor: RequestExtractor<AnthropicRequest, AnthropicRes
       return msg;
     });
 
-    return { ...request, system: maskedSystem, messages: maskedMessages };
+    return {
+      ...request,
+      ...(request.tools && { tools: maskTexts(request.tools, isDescription, "tools") }),
+      system: maskedSystem,
+      messages: maskedMessages,
+    };
   },
 
   unmaskResponse(

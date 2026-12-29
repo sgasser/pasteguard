@@ -932,4 +932,32 @@ describe("OpenAI Text Extractor", () => {
       '{"a":"[[ACME_1]]","b":"[[ACME_1]]"}',
     );
   });
+
+  test("masks the descriptions of tools and their parameters with the system role", () => {
+    const query = (host: string) => ({
+      name: "db7",
+      description: `Runs on ${host}`,
+      parameters: { type: "object", properties: { q: { description: `SQL for ${host}` } } },
+    });
+    const request = (host: string): OpenAIRequest => ({
+      ...createRequest([{ role: "user", content: "hi" }]),
+      tools: [{ type: "function", function: query(host) }],
+      functions: [query(host)],
+    });
+
+    const spans = openaiExtractor
+      .extractTexts(request("db7"))
+      .filter((span) => span.role === "system");
+    expect(spans.map((span) => span.text)).toEqual([
+      "Runs on db7",
+      "SQL for db7",
+      "Runs on db7",
+      "SQL for db7",
+    ]);
+    const masked = openaiExtractor.applyMasked(
+      request("db7"),
+      spans.map((span) => ({ ...span, maskedText: span.text.replace("db7", "[[HOST_1]]") })),
+    );
+    expect(masked).toEqual(request("[[HOST_1]]"));
+  });
 });

@@ -14,6 +14,7 @@ import type { OpenAIRequest, OpenAIResponse } from "../../providers/openai/types
 import type { OpenAIContentPart } from "../../utils/content";
 import type { Span } from "../conflict-resolver";
 import type { MaskedSpan, RequestExtractor, TextSpan } from "../types";
+import { isDescription, mapTexts } from "./map-texts";
 
 function unmaskContent(
   content: OpenAIResponse["choices"][number]["message"]["content"],
@@ -607,6 +608,9 @@ export function appendOpenAISystemText(request: OpenAIRequest, text: string): Op
   return { ...request, messages: [{ ...first, content }, ...rest] };
 }
 
+/** Tool definitions; `functions` is the older form. */
+const TOOL_FIELDS = ["tools", "functions"] as const;
+
 /**
  * OpenAI request extractor
  *
@@ -616,6 +620,15 @@ export function appendOpenAISystemText(request: OpenAIRequest, text: string): Op
 export const openaiExtractor: RequestExtractor<OpenAIRequest, OpenAIResponse> = {
   extractTexts(request: OpenAIRequest): TextSpan[] {
     const spans: TextSpan[] = [];
+
+    // Descriptions of tools and of their parameters
+    for (const field of TOOL_FIELDS) {
+      const addText = (text: string, path: string) => {
+        spans.push({ text, path, messageIndex: -1, partIndex: spans.length, role: "system" });
+        return text;
+      };
+      mapTexts(request[field], isDescription, addText, field);
+    }
 
     for (let msgIdx = 0; msgIdx < request.messages.length; msgIdx++) {
       const msg = request.messages[msgIdx];
@@ -763,7 +776,13 @@ export const openaiExtractor: RequestExtractor<OpenAIRequest, OpenAIResponse> = 
       return maskedMsg;
     });
 
-    return { ...request, messages: maskedMessages };
+    const masked: OpenAIRequest = { ...request, messages: maskedMessages };
+    for (const field of TOOL_FIELDS) {
+      if (!request[field]) continue;
+      const maskText = (text: string, path: string) => maskedByPath.get(path) ?? text;
+      masked[field] = mapTexts(request[field], isDescription, maskText, field);
+    }
+    return masked;
   },
 
   unmaskResponse(

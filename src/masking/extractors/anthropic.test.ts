@@ -1144,6 +1144,99 @@ describe("Anthropic Text Extractor", () => {
     });
   });
 
+  test("masks every text of documents and search results in a tool result", () => {
+    const encoded = { type: "base64", media_type: "application/pdf", data: "SmFuZQ==" };
+    const content = (name: string) => [
+      { type: "text", text: `${name} 1`, cache_control: { type: "ephemeral", ttl: "5m" } },
+      {
+        type: "document",
+        title: `${name} 2`,
+        context: `${name} 3`,
+        source: { type: "text", media_type: "text/plain", data: `${name} 4` },
+      },
+      {
+        type: "document",
+        source: { type: "content", content: [{ type: "text", text: `${name} 5` }] },
+      },
+      { type: "document", source: { type: "content", content: `${name} 6` } },
+      {
+        type: "search_result",
+        source: `${name} 7`,
+        title: `${name} 8`,
+        content: [{ type: "text", text: `${name} 9` }],
+      },
+      { type: "document", title: null, source: encoded },
+      { type: "document", source: { type: "url", url: "https://example.com/jane.pdf" } },
+      { type: "tool_reference", tool_name: "jane" },
+    ];
+    const toolResult = (name: string) =>
+      createRequest([
+        {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "toolu_1", content: content(name) }],
+        },
+      ]);
+
+    const spans = anthropicExtractor.extractTexts(toolResult("Jane"));
+    expect(spans.map((span) => span.text)).toEqual(
+      Array.from({ length: 9 }, (_, i) => `Jane ${i + 1}`),
+    );
+    expect(new Set(spans.map((span) => span.role))).toEqual(new Set(["tool"]));
+
+    const masked = anthropicExtractor.applyMasked(
+      toolResult("Jane"),
+      spans.map((span) => ({ ...span, maskedText: span.text.replace("Jane", "[[PERSON_1]]") })),
+    );
+    expect(masked).toEqual(toolResult("[[PERSON_1]]"));
+  });
+
+  test("masks the descriptions of tools and their parameters with the system role", () => {
+    const tools = (host: string) => [
+      {
+        name: "db7",
+        description: `Runs on ${host}`,
+        input_schema: {
+          type: "object" as const,
+          properties: {
+            description: { type: "string", description: `Shown on ${host}` },
+            "a.b": { type: "object", properties: { c: { description: `Dots on ${host}` } } },
+            a: { type: "object", properties: { b: { enum: ["db7"] } } },
+          },
+          required: ["description"],
+        },
+      },
+      { type: "web_search_20250305", name: "web_search", allowed_domains: ["db7.example"] },
+    ];
+    const request = (host: string): AnthropicRequest => ({
+      ...createRequest([
+        {
+          role: "system",
+          content: [
+            {
+              type: "tool_addition",
+              tool: { type: "tool_definition", definition: tools(host)[0] as never },
+            },
+          ],
+        },
+      ]),
+      tools: tools(host),
+    });
+
+    const spans = anthropicExtractor.extractTexts(request("db7"));
+    expect(spans.map((span) => [span.role, span.text])).toEqual(
+      [1, 2].flatMap(() => [
+        ["system", "Runs on db7"],
+        ["system", "Shown on db7"],
+        ["system", "Dots on db7"],
+      ]),
+    );
+    const masked = anthropicExtractor.applyMasked(
+      request("db7"),
+      spans.map((span) => ({ ...span, maskedText: span.text.replace("db7", "[[HOST_1]]") })),
+    );
+    expect(masked).toEqual(request("[[HOST_1]]"));
+  });
+
   test("extracts and masks long numeric tool_use input leaves", () => {
     const request = createRequest([
       {
