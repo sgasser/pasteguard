@@ -168,6 +168,34 @@ describe("Responses Text Extractor", () => {
     expect(dropCodexWorkspaces(request)).toEqual({ input: "hi", client_metadata: expected });
   });
 
+  test("applyMasked writes back to a key containing dots and brackets", () => {
+    // Keys are arbitrary (a shell env name can hold "." or brackets);
+    // flattening one into the span path must not split it into nested
+    // segments on the way back, or the real entry keeps its unmasked value.
+    const request: ResponsesRequest = {
+      model: "gpt-5.5",
+      input: [
+        {
+          "service.token": { text: "sk-live-123" },
+          "a[0]": { text: "heidi@example.com" },
+        },
+      ],
+    };
+    const spans = responsesExtractor
+      .extractTexts(request)
+      .map((span) => ({ ...span, maskedText: "[masked]" }));
+    expect(spans.map((span) => span.path)).toEqual([
+      "input[0].service\\.token.text",
+      "input[0].a\\[0\\].text",
+    ]);
+    const masked = responsesExtractor.applyMasked(request, spans);
+    expect(JSON.stringify(masked)).not.toContain("sk-live-123");
+    expect(JSON.stringify(masked)).not.toContain("heidi@example.com");
+    expect(masked.input).toEqual([
+      { "service.token": { text: "[masked]" }, "a[0]": { text: "[masked]" } },
+    ]);
+  });
+
   test("leaves a request without Codex turn metadata unchanged", () => {
     const request = { input: "hi", client_metadata: { session_id: "s1" } };
     expect(dropCodexWorkspaces(request)).toBe(request);

@@ -131,19 +131,54 @@ function setAtPath<T>(value: T, path: Array<string | number>, nextValue: string)
   return value;
 }
 
+// Keys are arbitrary (a shell env name can hold "." or brackets), so the
+// separators inside a key are escaped; without that, pathFromString would
+// split one key into several and applyMasked would write the masked text
+// to a nested copy, leaving the real value unmasked.
+function escapePathSegment(segment: string): string {
+  return segment.replace(/[\\.[\]]/g, "\\$&");
+}
+
 function pathToString(path: Array<string | number>): string {
   return path
     .map((part, index) =>
-      typeof part === "number" ? `[${part}]` : index === 0 ? part : `.${part}`,
+      typeof part === "number"
+        ? `[${part}]`
+        : index === 0
+          ? escapePathSegment(part)
+          : `.${escapePathSegment(part)}`,
     )
     .join("");
 }
 
 function pathFromString(path: string): Array<string | number> {
   const result: Array<string | number> = [];
-  for (const part of path.matchAll(/([^.[\]]+)|\[(\d+)\]/g)) {
-    result.push(part[1] ?? Number(part[2]));
+  let segment = "";
+  const flush = () => {
+    if (segment) result.push(segment);
+    segment = "";
+  };
+  for (let index = 0; index < path.length; index++) {
+    const char = path[index];
+    if (char === "\\" && index + 1 < path.length) {
+      segment += path[++index];
+    } else if (char === ".") {
+      flush();
+    } else if (char === "[") {
+      const close = path.indexOf("]", index);
+      const digits = close === -1 ? "" : path.slice(index + 1, close);
+      if (/^\d+$/.test(digits)) {
+        flush();
+        result.push(Number(digits));
+        index = close;
+      } else {
+        segment += char;
+      }
+    } else {
+      segment += char;
+    }
   }
+  flush();
   return result;
 }
 
