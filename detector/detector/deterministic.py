@@ -88,7 +88,11 @@ def _ipv6(text: str) -> list[Span]:
         while s.endswith("."):
             s = s[:-1]
             end -= 1
-        if ":" not in s:
+        # "::" alone parses as IPv6 but is scope-resolution syntax in code
+        # and docs (also next to CJK text once boundaries are ASCII-only);
+        # a real address here carries at least one digit. Digit-free forms
+        # such as dead:beef:: are given up for that.
+        if ":" not in s or not any(c.isdigit() for c in s):
             continue
         try:
             ipaddress.IPv6Address(s)

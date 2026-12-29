@@ -247,6 +247,18 @@ def test_ip_not_matched_inside_ascii_token():
         assert all(t != IP_ADDRESS for t, _ in types_texts(text))
 
 
+def test_ipv6_scope_resolution_is_not_an_address():
+    # "::" parses as IPv6, but in code/docs it is scope resolution; the
+    # maintainer asked for at least one digit before masking it.
+    for text in ["foo :: Int", "클래스::메서드 호출", "DB::조회 실행", "네임스페이스 A::끝"]:
+        assert all(t != IP_ADDRESS for t, _ in types_texts(text))
+
+
+def test_ipv6_with_digit_still_detected():
+    assert (IP_ADDRESS, "::1") in types_texts("ping ::1 now")
+    assert (IP_ADDRESS, "fe80::1") in types_texts("ping fe80::1 now")
+
+
 # --- Credit card ---
 def test_credit_card_valid_luhn():
     assert (CREDIT_CARD, "4111 1111 1111 1111") in types_texts("Card: 4111 1111 1111 1111")
