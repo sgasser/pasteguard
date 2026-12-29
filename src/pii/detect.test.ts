@@ -200,6 +200,79 @@ describe("PIIDetector", () => {
       expect(result.spanEntities).toEqual([[entity], [], [entity], []]);
     });
 
+    describe("values that an earlier text made known", () => {
+      const name = "Anna Tranemark";
+      const address = "Hafenweg 21, 60327 Neustadt";
+      const found = (text: string, value: string, entity_type: string) => {
+        const start = text.indexOf(value);
+        return { entity_type, start, end: start + value.length, score: 0.99 };
+      };
+      /** Returns what is masked in each text. The detector finds only `hits`, each in the text with that index. */
+      const masked = async (
+        texts: Array<string | { role: string; text: string }>,
+        hits: Array<[number, string, string]>,
+      ) => {
+        const spans: TextSpan[] = texts.map((item, messageIndex) => ({
+          ...(typeof item === "string" ? { role: "user", text: item } : item),
+          path: `${messageIndex}`,
+          messageIndex,
+          partIndex: 0,
+        }));
+        const responses: Parameters<typeof mockDetector>[0] = {};
+        for (const [index, value, type] of hits) {
+          const { text } = spans[index];
+          responses[text] = [...(responses[text] ?? []), found(text, value, type)];
+        }
+        mockDetector(responses);
+        const { spanEntities } = await new PIIDetector().analyzeRequest(spans, spanExtractor);
+        return spans.map(({ text }, i) => spanEntities[i].map((e) => text.slice(e.start, e.end)));
+      };
+
+      test("are masked in later texts and in the rest of their own", async () => {
+        const texts = [
+          `| 3 | ${name} |`,
+          `${name} called. CC: ${name}`,
+          `4711,${name},active`,
+          String.raw`{"log":"up\n${name}"}`,
+        ];
+        expect(await masked(texts, [[1, name, "PERSON"]])).toEqual([
+          [],
+          [name, name],
+          [name],
+          [name],
+        ]);
+      });
+
+      test("include addresses, but no single words and no places without a number", async () => {
+        const texts = [
+          `${address} is new. Anna moved to San Marino.`,
+          `x|${address}|Anna|San Marino`,
+        ];
+        expect(
+          await masked(texts, [
+            [0, address, "LOCATION"],
+            [0, "Anna", "PERSON"],
+            [0, "San Marino", "LOCATION"],
+          ]),
+        ).toEqual([[address, "Anna", "San Marino"], [address]]);
+      });
+
+      test("are masked in full where the detector finds a part, and only as whole words", async () => {
+        const texts = [`${name} called`, `owner=${name}`, `JoAnna Tranemark, ${name}s`];
+        expect(
+          await masked(texts, [
+            [0, name, "PERSON"],
+            [1, "Tranemark", "LOCATION"],
+          ]),
+        ).toEqual([[name], [name], []]);
+      });
+
+      test("are not searched for in roles that are not scanned", async () => {
+        const texts = [`${name} called`, { role: "assistant", text: `Reply to ${name}` }];
+        expect(await masked(texts, [[0, name, "PERSON"]])).toEqual([[name], []]);
+      });
+    });
+
     test("honors explicit scan_roles override", async () => {
       const config = getConfig();
       const previousScanRoles = config.pii_detection.scan_roles;
