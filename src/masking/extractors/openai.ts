@@ -485,9 +485,14 @@ function quoteBarePlaceholders(serialized: string): string {
       index = end + 1;
       continue;
     }
-    const match = /^\[\[[A-Za-z0-9_]+\]\]/.exec(serialized.slice(index));
+    const match = /^\[\[[A-Z][A-Z0-9_]*_\d+\]\]/.exec(serialized.slice(index));
     if (match) {
-      parts.push(serialized.slice(copyFrom, index), `"${match[0]}"`);
+      // A masked negative number leaves "-[[X]]"; quoting only the
+      // placeholder would give -"[[X]]", still invalid JSON. Keep the
+      // sign inside the quoted placeholder.
+      const sign =
+        serialized[index - 1] === "-" && /[:[,\s]/.test(serialized[index - 2] ?? ":") ? "-" : "";
+      parts.push(serialized.slice(copyFrom, index - sign.length), `"${sign}${match[0]}"`);
       index += match[0].length;
       copyFrom = index;
       continue;
@@ -499,7 +504,7 @@ function quoteBarePlaceholders(serialized: string): string {
   return parts.join("");
 }
 
-function maskedArguments(
+export function maskedArguments(
   original: string,
   basePath: string,
   maskedByPath: Map<string, string>,
@@ -523,7 +528,14 @@ function maskedArguments(
     copyFrom = leaf.end;
     changed = true;
   });
-  if (!changed) return undefined;
+  if (!changed) {
+    // Responses scans arguments as one raw span (so known values can be
+    // extended across it); quoting bare placeholders keeps a masked
+    // numeric value such as {"card":[[CREDIT_CARD_1]]} valid JSON.
+    const masked = maskedByPath.get(basePath);
+    if (masked === undefined || masked === original) return undefined;
+    return quoteBarePlaceholders(masked);
+  }
   parts.push(original.slice(copyFrom));
   return parts.join("");
 }
