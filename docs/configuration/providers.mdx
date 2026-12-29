@@ -147,7 +147,7 @@ local:
 
 ## Client Headers
 
-OpenAI, Anthropic, and Codex exclude `x-pasteguard-*`, Open WebUI identity headers (`x-openwebui-user-*`, `x-openwebui-chat-id`), and original host/connection headers. Other headers pass through unmasked.
+OpenAI, Anthropic, and Codex exclude `x-pasteguard-*`, Open WebUI identity headers (`x-openwebui-user-*`, `x-openwebui-chat-id`), the Codex `x-codex-turn-metadata` header, and original host/connection headers. Other headers pass through unmasked.
 
 JSON calls rebuild body headers; passthrough preserves content type, encoding, and length.
 

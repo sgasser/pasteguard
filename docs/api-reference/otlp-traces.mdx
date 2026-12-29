@@ -80,7 +80,7 @@ export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://localhost:3000/otlp/v1/traces
 
 Use the signal-specific `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`; SDKs use it as given. The generic `OTEL_EXPORTER_OTLP_ENDPOINT` also redirects the metrics and logs exporters to PasteGuard, which only serves traces and answers them with 404.
 
-The detector is called once per scanned value (attribute values, span and event names, status messages), one call after another, so a large batch means many detector calls before it is forwarded. For busy services, lower `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` and raise `OTEL_EXPORTER_OTLP_TIMEOUT` so exports finish within the SDK timeout.
+Each distinct scanned value (attribute values, span and event names, status messages) is sent to the detector once. Short values share one `/analyze/many` request, and `detector_timeout` applies to each request, so a large batch still means several detector requests before it is forwarded. For busy services, lower `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` and raise `OTEL_EXPORTER_OTLP_TIMEOUT` so exports finish within the SDK timeout.
 
 ## What Is Masked
 
