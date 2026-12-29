@@ -60,9 +60,18 @@ function remaskAnthropicToolInput(
     const replacements = contexts
       .flatMap((context) => (context ? Object.entries(context.mapping) : []))
       .sort(([, left], [, right]) => right.length - left.length);
+    const placeholders = replacements.map(([placeholder]) => placeholder);
 
     for (const [placeholder, original] of replacements) {
-      if (original) result = result.split(original).join(placeholder);
+      if (!original || !result.includes(original)) continue;
+      // A known value such as "LOCATION" is part of placeholder names and is not replaced inside them.
+      const isInName = placeholders.some((name) => name.includes(original));
+      const parts = isInName ? result.split(/(\[\[[^[\]]+\]\])/) : [result];
+      result = parts
+        .map((part) =>
+          placeholders.includes(part) ? part : part.split(original).join(placeholder),
+        )
+        .join("");
     }
 
     return result;
