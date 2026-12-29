@@ -10,6 +10,7 @@ import pytest
 import detector.gliner_layer as layer
 from detector.gliner_layer import (
     _MAX_TOKENS,
+    _WINDOW_CHARS,
     PER_LABEL_FLOOR,
     Span,
     _floor,
@@ -40,6 +41,25 @@ def test_windows_overlapping_and_cover_long_text():
         assert text[off : off + len(sub)] == sub
     last_off, last_sub = wins[-1]
     assert last_off + len(last_sub) == len(text)
+
+
+@pytest.mark.parametrize(
+    "text", ["a" * 20_000, "+".join(["b" * 40] * 500), "x " * 50 + "c" * 9_000]
+)
+def test_windows_limit_the_characters_of_long_words(text):
+    wins = list(_windows(text))
+    assert max(len(sub) for _, sub in wins) <= _WINDOW_CHARS
+    assert len(wins) <= 2 * len(text) / _WINDOW_CHARS + 1
+    covered = 0
+    for off, sub in wins:
+        assert text[off : off + len(sub)] == sub
+        assert not text[covered:off].strip()
+        covered = off + len(sub)
+    assert not text[covered:].strip()
+
+
+def test_batches_do_not_put_long_words_together():
+    assert layer._batches(["k" * 2_500] * 3) == [[0], [1], [2]]
 
 
 def test_per_label_floors_present_and_ordered():

@@ -90,6 +90,10 @@ _PREDICT_FLOOR = min(PER_LABEL_FLOOR.values()) - 0.1
 # GLiNER drops text past its word-token limit, so long text is split into overlapping windows.
 _MAX_TOKENS = _max_tokens()
 _WINDOW = max(64, _MAX_TOKENS - 64)  # headroom under the hard limit
+# The model's time and memory grow with the square of the length in its own, smaller tokens. A key
+# in one line has thousands of those in a few words, so long words count by their characters.
+_CHARS_PER_TOKEN = 8
+_WINDOW_CHARS = _WINDOW * _CHARS_PER_TOKEN
 # Limits of one batch in detect_gliner_many.
 _BATCH_SIZE = 8
 _BATCH_TOKENS = 512
@@ -103,22 +107,33 @@ def _splitter():
     return WhitespaceTokenSplitter()
 
 
+def _length(text: str) -> int:
+    """Length of a text for the model: its word-tokens, or more if the words are long."""
+    return max(sum(1 for _ in _splitter()(text)), len(text) // _CHARS_PER_TOKEN)
+
+
 def _windows(text: str):
     """Yield (char_offset, subtext) windows. One window for short text; for long
-    text, overlapping windows of <= _WINDOW word-tokens."""
-    toks = [(start, end) for _, start, end in _splitter()(text)]
-    if len(toks) <= _MAX_TOKENS:
+    text, overlapping windows of <= _WINDOW word-tokens and <= _WINDOW_CHARS characters."""
+    if _length(text) <= _MAX_TOKENS:
         yield 0, text
         return
-    step = max(1, _WINDOW - _OVERLAP)
+    toks = [
+        (cut, min(cut + _WINDOW_CHARS, end))
+        for _, start, end in _splitter()(text)
+        for cut in range(start, end, _WINDOW_CHARS)
+    ]
     i = 0
     while i < len(toks):
-        window = toks[i : i + _WINDOW]
-        cstart, cend = window[0][0], window[-1][1]
-        yield cstart, text[cstart:cend]
-        if i + _WINDOW >= len(toks):
+        cstart = toks[i][0]
+        j = i + 1
+        while j < min(i + _WINDOW, len(toks)) and toks[j][1] - cstart <= _WINDOW_CHARS:
+            j += 1
+        yield cstart, text[cstart : toks[j - 1][1]]
+        if j == len(toks):
             break
-        i += step
+        # A window of few long words overlaps less, or it would hardly move on.
+        i = j - min(_OVERLAP, (j - i) // 4)
 
 
 # GLiNER ships no type stubs, so the loaded model is untyped (Any).
@@ -191,7 +206,7 @@ def detect_gliner(text: str, score_threshold: float = 0.0) -> list[Span]:
 def _batches(texts: list[str]) -> list[list[int]]:
     """Group texts of similar length. A batch is padded to its longest text, so
     mixing a long one with short ones would cost more than it saves."""
-    lengths = [sum(1 for _ in _splitter()(text)) for text in texts]
+    lengths = [_length(text) for text in texts]
     batches: list[list[int]] = []
     for index in sorted(range(len(texts)), key=lengths.__getitem__):
         fits = batches and lengths[index] * (len(batches[-1]) + 1) <= _BATCH_TOKENS
