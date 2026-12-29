@@ -1143,4 +1143,114 @@ describe("Anthropic Text Extractor", () => {
       count: 3,
     });
   });
+
+  test("extracts and masks long numeric tool_use input leaves", () => {
+    const request = createRequest([
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_use",
+            id: "toolu_1",
+            name: "pay",
+            input: { card: 4111111111111111, count: 3 },
+          },
+        ],
+      },
+    ]);
+    const spans = anthropicExtractor.extractTexts(request);
+    expect(spans.map((span) => span.text)).toEqual(["4111111111111111"]);
+
+    const result = anthropicExtractor.applyMasked(
+      request,
+      spans.map((span) => ({ ...span, maskedText: "[[CREDIT_CARD_1]]" })),
+    );
+    const content = result.messages[0].content;
+    if (!Array.isArray(content)) throw new Error("expected content blocks");
+    const block = content[0];
+    if (block.type !== "tool_use") throw new Error("expected tool_use");
+    expect(block.input).toEqual({ card: "[[CREDIT_CARD_1]]", count: 3 });
+  });
+
+  test("numeric tool_use boundary: 8 digits unscanned, 9 scanned, nested scanned", () => {
+    const request = createRequest([
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_use",
+            id: "toolu_2",
+            name: "pay",
+            input: {
+              eight: 12345678,
+              nine: 123456789,
+              neg: -123456789,
+              float: 123456789.5,
+              nested: { list: [4111111111111111] },
+              count: 3,
+            },
+          },
+        ],
+      },
+    ]);
+    const spans = anthropicExtractor.extractTexts(request);
+    expect(spans.map((span) => span.text)).toEqual(["123456789", "-123456789", "4111111111111111"]);
+    const result = anthropicExtractor.applyMasked(
+      request,
+      spans.map((span) => ({ ...span, maskedText: span.text })),
+    );
+    const content = result.messages[0].content;
+    if (!Array.isArray(content)) throw new Error("blocks");
+    const block = content[0];
+    if (block.type !== "tool_use") throw new Error("tool_use");
+    // unchanged scanned numbers keep numeric type
+    expect(block.input).toEqual({
+      eight: 12345678,
+      nine: 123456789,
+      neg: -123456789,
+      float: 123456789.5,
+      nested: { list: [4111111111111111] },
+      count: 3,
+    });
+  });
+
+  test("mixed string and numeric leaves keep order, including duplicate numbers", () => {
+    const request = createRequest([
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_use",
+            id: "toolu_3",
+            name: "pay",
+            input: {
+              email: "first@example.com",
+              card: 4111111111111111,
+              nested: ["second@example.com", 4111111111111111, 12345678],
+            },
+          },
+        ],
+      },
+    ]);
+    const spans = anthropicExtractor.extractTexts(request);
+    expect(spans.map((span) => span.text)).toEqual([
+      "first@example.com",
+      "4111111111111111",
+      "second@example.com",
+      "4111111111111111",
+    ]);
+    const result = anthropicExtractor.applyMasked(
+      request,
+      spans.map((span, index) => ({ ...span, maskedText: `[[MASK_${index + 1}]]` })),
+    );
+    const content = result.messages[0].content;
+    if (!Array.isArray(content)) throw new Error("blocks");
+    const block = content[0];
+    if (block.type !== "tool_use") throw new Error("tool_use");
+    expect(block.input).toEqual({
+      email: "[[MASK_1]]",
+      card: "[[MASK_2]]",
+      nested: ["[[MASK_3]]", "[[MASK_4]]", 12345678],
+    });
+  });
 });
