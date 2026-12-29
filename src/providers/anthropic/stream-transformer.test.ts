@@ -481,6 +481,38 @@ describe("createAnthropicUnmaskingStream", () => {
     expect(concatenateToolJson(result, 8)).toBe(expectedJson);
   });
 
+  test("never splits a surrogate pair across restored input_json_delta events (#283)", async () => {
+    for (const restored of ["A", "Anna Schmidt", "Alexander Maximilian"]) {
+      const context = createMaskingContext();
+      context.mapping["[[PERSON_1]]"] = restored;
+      const originalJson = JSON.stringify({
+        note: "[[PERSON_1]] 🎉🎊🎈🎁🎀 asap 🚀🚀🚀",
+      });
+      const expectedJson = originalJson.replace("[[PERSON_1]]", restored);
+
+      for (const chunkSize of [1, 2, 3, 5]) {
+        const chunks: string[] = [];
+        for (let i = 0; i < originalJson.length; i += chunkSize) {
+          chunks.push(createInputJsonDelta(originalJson.slice(i, i + chunkSize), 10));
+        }
+        chunks.push(createBlockStop(10));
+
+        const result = await consumeStream(
+          createAnthropicUnmaskingStream(createSSEStream(chunks), context, defaultConfig),
+        );
+        const deltas = parseDataEvents(result)
+          .filter((event) => event.delta?.type === "input_json_delta")
+          .map((event) => event.delta?.partial_json as string);
+
+        for (const fragment of deltas) {
+          expect(fragment).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+          expect(fragment).not.toMatch(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+        }
+        expect(deltas.join("")).toBe(expectedJson);
+      }
+    }
+  });
+
   test("restores Unicode-escaped placeholders without rewriting surrounding escapes", async () => {
     const context = createMaskingContext();
     const restoredValue = 'Quote " slash \\ line\n snowman ☃';
