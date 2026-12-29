@@ -80,6 +80,14 @@ function replacePartialJsonValue(
   return undefined;
 }
 
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
 function distributeJson(json: string, frames: PendingToolFrame[]): string[] {
   let offset = 0;
 
@@ -88,8 +96,17 @@ function distributeJson(json: string, frames: PendingToolFrame[]): string[] {
       return json.slice(offset);
     }
 
-    const fragment = json.slice(offset, offset + frame.fragmentLength);
-    offset += frame.fragmentLength;
+    let end = Math.min(offset + frame.fragmentLength, json.length);
+    if (
+      end > offset &&
+      end < json.length &&
+      isHighSurrogate(json.charCodeAt(end - 1)) &&
+      isLowSurrogate(json.charCodeAt(end))
+    ) {
+      end += 1;
+    }
+    const fragment = json.slice(offset, end);
+    offset = end;
     return fragment;
   });
 }
