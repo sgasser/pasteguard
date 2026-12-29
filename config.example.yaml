@@ -82,6 +82,10 @@ pii_detection:
   # Increase this for very large messages; set to 0 to disable.
   detector_timeout: ${DETECTOR_TIMEOUT:-30}
 
+  # Mask text in images. Needs the image masker: docker compose --profile images up -d
+  # Without it, images are forwarded unchanged.
+  # image_masker_url: http://image-masker:5004
+
   # Add regions only if you need national-format numbers; + numbers work globally.
   phone_regions: []
   # phone_regions: [US, GB, DE, IT, IN]

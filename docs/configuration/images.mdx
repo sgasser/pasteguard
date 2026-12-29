@@ -1,0 +1,77 @@
+---
+title: Images
+description: Mask text in screenshots and other images
+---
+
+By default, PasteGuard forwards images unchanged. With the optional image masker, it reads the
+text in every image and paints a placeholder over what it masks, before the image reaches the
+provider. The placeholders are the same as in the text of the conversation, so they are restored
+in responses and tool calls.
+
+## Setup
+
+The image masker is a separate container, so the PasteGuard image stays as it is. Build and start
+it together with PasteGuard:
+
+```bash
+docker compose --profile images up -d
+```
+
+Then set its address and restart PasteGuard:
+
+```yaml
+pii_detection:
+  image_masker_url: http://image-masker:5004
+```
+
+`GET /health` then also reports `image_masker`.
+
+## What Is Masked
+
+The text of an image is handled like other text of the same message. `scan_roles`, the allowlist,
+the denylist, and secrets detection apply to it, and `detector_timeout` limits each request to the
+image masker.
+
+Images are found as:
+
+- Anthropic `image` blocks with base64 data, also inside tool results
+- `image_url` data URLs in Chat Completions and Responses requests
+
+Every image is saved again, which removes metadata such as the location of a photo.
+
+If the image masker is down, PasteGuard returns `503` and forwards nothing. If a file is not a
+readable image, it returns `400`.
+
+## Limits
+
+- Text can be misread, most often in small or unusual fonts. A misread value may not be detected.
+- Handwriting, faces, and logos are not masked.
+- Images behind a link, PDFs, and other files are forwarded unchanged.
+- Works in mask mode only.
+- Reading takes time: about 2 seconds for a small screenshot and 10 for a full screen of text, with 4
+  threads on a laptop. Repeated images are answered from memory.
+
+## Environment Variables
+
+These belong to the image masker container.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `IMAGE_MASKER_THREADS` | `4` | CPU threads for reading |
+| `IMAGE_MASKER_CACHE_MB` | `256` | Memory for answers to repeated images |
+| `PORT` | `5004` | Port of the service |
+
+## Your Own Image Service
+
+PasteGuard only needs these endpoints. Images are base64, and `start` and `end` count UTF-16 code
+units in `text`.
+
+```text
+POST /read   {"image": "..."}
+          -> {"text": "Owner Ada", "words": [{"start": 0, "end": 5, "box": [left, top, right, bottom]}, ...]}
+POST /paint  {"image": "...", "words": [{"box": [left, top, right, bottom], "text": "..."}]}
+          -> {"image": "...", "media_type": "image/png"}
+GET  /health
+```
+
+`422` means that the file is not a readable image.

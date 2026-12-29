@@ -122,6 +122,25 @@ jobs:
           RESULT: ${{ needs.detector.result }}
         run: test "$RESULT" = success
 
+  image-masker:
+    name: Image Masker Lint, Tests & Build
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build
+        run: docker build -t image-masker:test image-masker
+
+      # In the image, so that the fonts and the reading models are those users run.
+      - name: Lint and tests
+        run: |
+          docker run --rm --user 0 -v "$PWD/image-masker:/src:ro" -w /src image-masker:test sh -c '
+            pip install -q --root-user-action=ignore ruff==0.17.8 pytest==8.4.2 &&
+            ruff check --no-cache . && ruff format --no-cache --check . &&
+            python -m pytest -q -p no:cacheprovider'
+
   docker-build:
     name: Docker Build and Scan (amd64)
     runs-on: ubuntu-latest

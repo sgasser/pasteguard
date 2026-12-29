@@ -669,4 +669,24 @@ telemetry:
       cleanupConfig(path);
     }
   });
+
+  test("masks images in mask mode only", () => {
+    const withMode = (mode: string) =>
+      writeConfig(`
+mode: ${mode}
+providers: {}
+local: { type: ollama, base_url: http://localhost:11434, model: test }
+pii_detection:
+  detector_url: http://localhost:5002
+  image_masker_url: http://image-masker:5004
+`);
+    const [mask, route] = [withMode("mask"), withMode("route")];
+    try {
+      expect(loadConfig(mask).pii_detection.image_masker_url).toBe("http://image-masker:5004");
+      expect(() => loadConfig(route)).toThrow();
+    } finally {
+      cleanupConfig(mask);
+      cleanupConfig(route);
+    }
+  });
 });

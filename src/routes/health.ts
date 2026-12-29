@@ -1,5 +1,6 @@
 import { type Context, Hono } from "hono";
 import { getConfig } from "../config";
+import { isImageServiceHealthy } from "../masking/images";
 import { healthCheck as checkDetector } from "../pii/request";
 import { checkLocalHealth } from "../providers/local";
 
@@ -12,18 +13,25 @@ async function healthHandler(c: Context, detectorHealthCheck: () => Promise<bool
   const config = getConfig();
   const piiEnabled = config.pii_detection.enabled;
 
-  const [detectorHealth, localHealth] = await Promise.all([
+  const imageMaskerUrl = config.pii_detection.image_masker_url;
+
+  const [detectorHealth, imageMaskerHealth, localHealth] = await Promise.all([
     piiEnabled ? detectorHealthCheck() : Promise.resolve(true),
+    imageMaskerUrl ? isImageServiceHealthy(imageMaskerUrl) : Promise.resolve(true),
     config.mode === "route" && config.local
       ? checkLocalHealth(config.local)
       : Promise.resolve(true),
   ]);
 
-  const isHealthy = piiEnabled ? detectorHealth : true;
+  const isHealthy = (piiEnabled ? detectorHealth : true) && imageMaskerHealth;
 
   const services: Record<string, string> = {};
   if (piiEnabled) {
     services.detector = detectorHealth ? "up" : "down";
+  }
+
+  if (imageMaskerUrl) {
+    services.image_masker = imageMaskerHealth ? "up" : "down";
   }
 
   if (config.mode === "route" && config.local) {

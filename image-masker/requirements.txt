@@ -1,0 +1,21 @@
+# Complete list, installed without dependency search. rapidocr brings its models (PP-OCRv6, Apache-2.0).
+rapidocr==3.10.1
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
+numpy==2.5.5
+pillow==13.0.0
+pyclipper==1.4.0
+shapely==2.2.0
+omegaconf==2.4.0
+PyYAML==6.0.5
+colorlog==6.12.0
+requests==2.34.2
+urllib3==2.8.1
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.22
+six==1.17.0
+tqdm==4.70.2
+flatbuffers==26.12.11
+protobuf==7.37.1
+packaging==26.4

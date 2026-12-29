@@ -135,6 +135,8 @@ const PIIDetectionSchema = z.object({
   enabled: z.boolean().default(true),
   detector_url: z.string().url(),
   detector_timeout: z.coerce.number().int().min(0).default(30),
+  // Service that reads and repaints images (see image-masker/). Unset: images are forwarded unscanned.
+  image_masker_url: z.string().url().optional(),
   phone_regions: PhoneRegionsSchema,
   score_threshold: z.coerce.number().min(0).max(1).default(0.7),
   entities: z
@@ -269,6 +271,10 @@ const ConfigSchema = z
       message: "Route mode requires 'local' provider configuration",
     },
   )
+  .refine((config) => !config.pii_detection.image_masker_url || config.mode === "mask", {
+    path: ["pii_detection", "image_masker_url"],
+    message: "pii_detection.image_masker_url requires mode 'mask'",
+  })
   .refine(
     (config) => {
       // route_local action requires route mode

@@ -35,6 +35,7 @@ const { PrivacyPipelineDetectionError, processPrivacyPipeline } = await import("
 
 const baseConfig: PrivacyPipelineConfig = {
   mode: "mask",
+  pii_detection: { detector_timeout: 30 },
   secrets_detection: {
     enabled: true,
     action: "mask",
