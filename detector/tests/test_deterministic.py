@@ -218,6 +218,47 @@ def test_ipv6_mapped_ipv4_keeps_full_span():
     assert (IP_ADDRESS, addr) in types_texts(f"addr {addr} here")
 
 
+def test_ipv4_next_to_cjk_text():
+    # CJK characters are \w, so Unicode boundaries hid IPs written directly
+    # against Chinese/Japanese/Korean text (no spaces, attached particles).
+    assert (IP_ADDRESS, "192.168.0.1") in types_texts("서버 192.168.0.1에 접속")
+    assert (IP_ADDRESS, "10.0.0.5") in types_texts("IP는 10.0.0.5입니다")
+    assert (IP_ADDRESS, "192.168.1.1") in types_texts("IP地址是192.168.1.1。")
+    assert (IP_ADDRESS, "192.168.1.1") in types_texts("サーバー192.168.1.1に接続")
+
+
+def test_ipv6_next_to_cjk_text():
+    assert (IP_ADDRESS, "2001:db8::1") in types_texts("주소 2001:db8::1로 접속")
+    assert (IP_ADDRESS, "2001:db8::1") in types_texts("服务器地址是2001:db8::1。")
+    assert (IP_ADDRESS, "2001:db8::1") in types_texts("サーバー2001:db8::1に接続")
+
+
+def test_ip_not_matched_inside_ascii_token():
+    # ASCII boundaries still apply: an IP glued to ASCII letters/digits is
+    # part of a longer token (identifier, version, long digit run), not an IP.
+    for text in [
+        "a192.168.1.1",
+        "192.168.1.1a",
+        "1192.168.1.1",
+        "version 1.2.3.4.5 here",
+        "x2001:db8::1",
+        "2001:db8::1x",
+    ]:
+        assert all(t != IP_ADDRESS for t, _ in types_texts(text))
+
+
+def test_ipv6_scope_resolution_is_not_an_address():
+    # "::" parses as IPv6, but in code/docs it is scope resolution; the
+    # maintainer asked for at least one digit before masking it.
+    for text in ["foo :: Int", "클래스::메서드 호출", "DB::조회 실행", "네임스페이스 A::끝"]:
+        assert all(t != IP_ADDRESS for t, _ in types_texts(text))
+
+
+def test_ipv6_with_digit_still_detected():
+    assert (IP_ADDRESS, "::1") in types_texts("ping ::1 now")
+    assert (IP_ADDRESS, "fe80::1") in types_texts("ping fe80::1 now")
+
+
 # --- Credit card ---
 def test_credit_card_valid_luhn():
     assert (CREDIT_CARD, "4111 1111 1111 1111") in types_texts("Card: 4111 1111 1111 1111")

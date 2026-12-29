@@ -186,9 +186,20 @@ function extractBlockText(block: ContentBlock): string {
  * be forwarded unscanned; the leaves are scanned under the tool role,
  * like tool_result content.
  */
+/**
+ * A numeric leaf long enough to be a card, phone, or account number.
+ * Small numbers (counts, ports, years) are not scanned, and an unchanged
+ * scanned number keeps its numeric type in withMaskedToolInputLeaves.
+ */
+function isScannableNumber(value: unknown): value is number {
+  return typeof value === "number" && /^-?\d{9,}$/.test(String(value));
+}
+
 function toolInputStringLeaves(value: unknown, leaves: string[] = []): string[] {
   if (typeof value === "string") {
     if (value) leaves.push(value);
+  } else if (isScannableNumber(value)) {
+    leaves.push(String(value));
   } else if (Array.isArray(value)) {
     for (const item of value) toolInputStringLeaves(item, leaves);
   } else if (value !== null && typeof value === "object") {
@@ -206,6 +217,11 @@ function withMaskedToolInputLeaves(
     if (!value) return value;
     const index = counter.next++;
     return masked.get(index) ?? value;
+  }
+  if (isScannableNumber(value)) {
+    const index = counter.next++;
+    const replacement = masked.get(index);
+    return replacement === undefined || replacement === String(value) ? value : replacement;
   }
   if (Array.isArray(value)) {
     return value.map((item) => withMaskedToolInputLeaves(item, masked, counter));
