@@ -84,6 +84,26 @@ describe("Anthropic Text Extractor", () => {
         ],
       });
     });
+
+    test("masks a known value that shares a bracket with a placeholder", () => {
+      const request = createRequest([
+        {
+          role: "assistant",
+          content: [
+            { type: "tool_use", id: "tool_1", name: "run", input: { q: "[[TEAM_1]]Mira Reed" } },
+          ],
+        },
+      ]);
+      const context: PlaceholderContext = {
+        mapping: { "[[TEAM_1]]": "[[team=atlas]]", "[[OWNER_1]]": "]Mira Reed" },
+        reverseMapping: {},
+        counters: { TEAM: 1, OWNER: 1 },
+      };
+
+      const result = remaskAnthropicToolUseHistory(request, context);
+
+      expect(JSON.stringify(result)).not.toContain("Mira Reed");
+    });
   });
 
   describe("extractTexts", () => {
