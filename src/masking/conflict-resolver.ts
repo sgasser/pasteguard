@@ -89,25 +89,14 @@ export function resolveConflicts<T extends EntityWithScore>(entities: T[]): T[] 
   return removeConflicting(afterMerge);
 }
 
-// Secrets have no confidence score, so overlapping ties keep the longer span.
+/**
+ * Secrets have no confidence score. Overlapping ones become one span with the type of the longer
+ * one, so that no part of either stays readable.
+ */
 export function resolveOverlaps<T extends Span>(items: T[]): T[] {
-  if (items.length <= 1) return [...items];
-
-  const sorted = [...items].sort((a, b) => {
-    if (a.start !== b.start) return a.start - b.start;
-    return b.end - b.start - (a.end - a.start);
-  });
-
-  const result: T[] = [sorted[0]];
-
-  for (let i = 1; i < sorted.length; i++) {
-    const current = sorted[i];
-    const last = result[result.length - 1];
-
-    if (current.start >= last.end) {
-      result.push(current);
-    }
-  }
-
-  return result;
+  return mergeOverlapping(items, (a, b) => ({
+    ...(b.end - b.start > a.end - a.start ? b : a),
+    start: Math.min(a.start, b.start),
+    end: Math.max(a.end, b.end),
+  }));
 }
