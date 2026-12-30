@@ -5,8 +5,27 @@ import { createRestoreFormatter } from "../../masking/restore-policy";
 import { restoreResponse } from "../../masking/restorer";
 import { StreamRestorer } from "../../masking/stream-restorer";
 
-interface ArgumentStreamState {
-  restorer: StreamRestorer;
+// The fields that tell one delta stream apart from another: a message's text
+// parts, a reasoning summary, a function call's arguments and so on.
+const CHANNEL_ID_KEYS = ["item_id", "output_index", "content_index", "summary_index"] as const;
+
+// Done events that end every delta stream inside them, of any type.
+const CONTAINER_DONE_TYPES = new Set([
+  "response.content_part.done",
+  "response.reasoning_summary_part.done",
+  "response.output_item.done",
+]);
+
+type ChannelIds = Partial<Record<(typeof CHANNEL_ID_KEYS)[number], unknown>>;
+
+// Text held back as a possible placeholder stays in its own delta stream: its
+// frames wait until the placeholder completes or the stream ends, and the
+// held text is appended to the last of them, before the stream's done event.
+interface DeltaChannel {
+  type: string;
+  ids: ChannelIds;
+  restorers: Map<string, StreamRestorer>;
+  lastFrameByPath: Map<string, EventTimelineFrame>;
   pendingFrames: EventTimelineFrame[];
 }
 
@@ -21,6 +40,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function channelIds(payload: Record<string, unknown>): ChannelIds {
+  const ids: ChannelIds = {};
+  for (const key of CHANNEL_ID_KEYS) {
+    if (key in payload) ids[key] = payload[key];
+  }
+  return ids;
+}
+
+// A done event that names fewer fields than its deltas, such as
+// output_item.done without a content_index, ends all of them.
+function idsMatch(channel: ChannelIds, done: ChannelIds): boolean {
+  return CHANNEL_ID_KEYS.every(
+    (key) => !(key in channel) || !(key in done) || channel[key] === done[key],
+  );
+}
+
 export function createResponsesUnmaskingStream(
   stream: ReadableStream<Uint8Array>,
   piiContext: PlaceholderContext | undefined,
@@ -31,12 +66,7 @@ export function createResponsesUnmaskingStream(
   const encoder = new TextEncoder();
   let lineBuffer = "";
   let streamTerminated = false;
-  const textRestorer = new StreamRestorer({
-    piiContext,
-    secretsContext,
-    config: maskingConfig,
-  });
-  const pendingArguments = new Map<string, ArgumentStreamState>();
+  const channels = new Map<string, DeltaChannel>();
   const timeline: TimelineFrame[] = [];
   const restoreFormatter = createRestoreFormatter(maskingConfig);
   const jsonStringFormatter = (original: string) => {
@@ -44,58 +74,70 @@ export function createResponsesUnmaskingStream(
     return JSON.stringify(restored).slice(1, -1);
   };
 
-  function argumentKey(payload: Record<string, unknown>): string | undefined {
-    return typeof payload.item_id === "string" && typeof payload.output_index === "number"
-      ? JSON.stringify([payload.item_id, payload.output_index])
-      : undefined;
-  }
-
-  function createArgumentRestorer(): StreamRestorer {
+  function createRestorer(type: string): StreamRestorer {
     return new StreamRestorer({
       piiContext,
       secretsContext,
       config: maskingConfig,
-      formatValue: jsonStringFormatter,
+      // Function arguments are serialized JSON, so restored values need JSON escapes.
+      ...(type === "response.function_call_arguments.delta" && {
+        formatValue: jsonStringFormatter,
+      }),
     });
   }
 
-  function releaseArgument(key: string | undefined): void {
-    if (!key) return;
+  function releaseChannel(key: string, channel: DeltaChannel): void {
+    channels.delete(key);
+    for (const [path, restorer] of channel.restorers) {
+      const held = restorer.flush();
+      const frame = channel.lastFrameByPath.get(path);
+      if (!held || !frame) continue;
 
-    const state = pendingArguments.get(key);
-    if (!state) return;
-
-    pendingArguments.delete(key);
-    const delta = state.restorer.flush();
-    const lastFrame = state.pendingFrames.at(-1);
-    if (delta && lastFrame) {
-      lastFrame.event.delta = `${String(lastFrame.event.delta)}${delta}`;
+      const span = responsesExtractor
+        .extractTexts({ delta: frame.event.delta })
+        .find((candidate) => candidate.path === path);
+      if (!span) continue;
+      frame.event = responsesExtractor.applyMasked(frame.event, [
+        { ...span, maskedText: `${span.text}${held}` },
+      ]);
     }
-    for (const frame of state.pendingFrames) frame.ready = true;
+    for (const frame of channel.pendingFrames) frame.ready = true;
   }
 
-  function releaseAllArgumentFrames(): void {
-    for (const key of pendingArguments.keys()) releaseArgument(key);
+  function releaseChannels(matches: (channel: DeltaChannel) => boolean): void {
+    for (const [key, channel] of channels) {
+      if (matches(channel)) releaseChannel(key, channel);
+    }
   }
 
-  function releaseArgumentsBefore(payload: Record<string, unknown>): void {
+  function releaseAllChannels(): void {
+    releaseChannels(() => true);
+  }
+
+  function releaseChannelsBefore(payload: Record<string, unknown>): void {
+    const type = typeof payload.type === "string" ? payload.type : "";
     if (
-      payload.type === "response.completed" ||
-      payload.type === "response.incomplete" ||
-      payload.type === "response.failed"
+      type === "response.completed" ||
+      type === "response.incomplete" ||
+      type === "response.failed"
     ) {
-      releaseAllArgumentFrames();
-    } else if (payload.type === "response.function_call_arguments.done") {
-      releaseArgument(argumentKey(payload));
-    } else if (
-      payload.type === "response.output_item.done" &&
-      isRecord(payload.item) &&
-      payload.item.type === "function_call"
-    ) {
-      releaseArgument(
-        argumentKey({ item_id: payload.item.id, output_index: payload.output_index }),
-      );
+      releaseAllChannels();
+      return;
     }
+    if (!type.endsWith(".done")) return;
+
+    if (CONTAINER_DONE_TYPES.has(type)) {
+      const ids =
+        type === "response.output_item.done" && isRecord(payload.item)
+          ? channelIds({ item_id: payload.item.id, output_index: payload.output_index })
+          : channelIds(payload);
+      releaseChannels((channel) => idsMatch(channel.ids, ids));
+      return;
+    }
+
+    const deltaType = `${type.slice(0, -".done".length)}.delta`;
+    const ids = channelIds(payload);
+    releaseChannels((channel) => channel.type === deltaType && idsMatch(channel.ids, ids));
   }
 
   function enqueueEvent(event: Record<string, unknown>, ready = true): EventTimelineFrame {
@@ -108,14 +150,6 @@ export function createResponsesUnmaskingStream(
     timeline.push({ line, ready: true });
   }
 
-  function enqueueTextFlush(): void {
-    const delta = textRestorer.flush();
-    if (!delta) return;
-
-    enqueueEvent({ type: "response.output_text.delta", delta });
-    enqueueLine("");
-  }
-
   function drainTimeline(): string {
     let output = "";
     while (timeline[0]?.ready) {
@@ -125,44 +159,58 @@ export function createResponsesUnmaskingStream(
     return output;
   }
 
-  function enqueueArgumentDelta(payload: Record<string, unknown>): void {
-    const key = argumentKey(payload);
-    if (!key || typeof payload.delta !== "string") {
-      enqueueEvent(payload);
-      return;
-    }
-
-    const state = pendingArguments.get(key) ?? {
-      restorer: createArgumentRestorer(),
+  // Only a delta continues in the next event; every other field arrives complete.
+  function enqueueDelta(payload: Record<string, unknown>): void {
+    const type = typeof payload.type === "string" ? payload.type : "";
+    const ids = channelIds(payload);
+    const key = JSON.stringify([type, ids]);
+    const channel: DeltaChannel = channels.get(key) ?? {
+      type,
+      ids,
+      restorers: new Map(),
+      lastFrameByPath: new Map(),
       pendingFrames: [],
     };
-    const delta = state.restorer.restoreChunk(payload.delta);
-    const hasPending = state.restorer.hasPending();
-    const frame = enqueueEvent({ ...payload, delta }, !hasPending);
+
+    const spans = responsesExtractor.extractTexts({ delta: payload.delta });
+    const event = responsesExtractor.applyMasked(
+      payload,
+      spans.map((span) => {
+        let restorer = channel.restorers.get(span.path);
+        if (!restorer) {
+          restorer = createRestorer(type);
+          channel.restorers.set(span.path, restorer);
+        }
+        return { ...span, maskedText: restorer.restoreChunk(span.text) };
+      }),
+    );
+
+    const hasPending = [...channel.restorers.values()].some((restorer) => restorer.hasPending());
+    const frame = enqueueEvent(event, !hasPending);
 
     if (hasPending) {
-      state.pendingFrames.push(frame);
-      pendingArguments.set(key, state);
+      channel.pendingFrames.push(frame);
+      for (const span of spans) channel.lastFrameByPath.set(span.path, frame);
+      channels.set(key, channel);
     } else {
-      for (const pendingFrame of state.pendingFrames) pendingFrame.ready = true;
-      pendingArguments.delete(key);
+      for (const pendingFrame of channel.pendingFrames) pendingFrame.ready = true;
+      channels.delete(key);
     }
   }
 
-  function unmaskPayload(payload: Record<string, unknown>): Record<string, unknown> {
-    releaseArgumentsBefore(payload);
-    // Only a delta continues in the next event; every other field arrives complete.
+  function enqueuePayload(payload: Record<string, unknown>): void {
     if ("delta" in payload) {
-      const spans = responsesExtractor.extractTexts({ delta: payload.delta });
-      return responsesExtractor.applyMasked(
-        payload,
-        spans.map((span) => ({ ...span, maskedText: textRestorer.restoreChunk(span.text) })),
-      );
+      enqueueDelta(payload);
+      return;
     }
-    return restoreResponse(payload, responsesExtractor, maskingConfig, {
-      piiContext,
-      secretsContext,
-    });
+
+    releaseChannelsBefore(payload);
+    enqueueEvent(
+      restoreResponse(payload, responsesExtractor, maskingConfig, {
+        piiContext,
+        secretsContext,
+      }),
+    );
   }
 
   function processLine(line: string): string {
@@ -176,8 +224,7 @@ export function createResponsesUnmaskingStream(
     const data = line.slice(6);
     if (data === "[DONE]") {
       streamTerminated = true;
-      releaseAllArgumentFrames();
-      enqueueTextFlush();
+      releaseAllChannels();
       enqueueLine("data: [DONE]");
       enqueueLine("");
       return drainTimeline();
@@ -187,10 +234,8 @@ export function createResponsesUnmaskingStream(
       const payload = JSON.parse(data) as unknown;
       if (!isRecord(payload)) {
         enqueueEvent(payload as Record<string, unknown>);
-      } else if (payload.type === "response.function_call_arguments.delta") {
-        enqueueArgumentDelta(payload);
       } else {
-        enqueueEvent(unmaskPayload(payload));
+        enqueuePayload(payload);
       }
     } catch {
       enqueueLine(line);
@@ -236,8 +281,7 @@ export function createResponsesUnmaskingStream(
         let finalOutput = lineBuffer ? processLine(lineBuffer) : "";
         lineBuffer = "";
 
-        releaseAllArgumentFrames();
-        enqueueTextFlush();
+        releaseAllChannels();
         finalOutput += drainTimeline();
 
         if (finalOutput) {
