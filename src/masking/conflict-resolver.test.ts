@@ -178,15 +178,13 @@ describe("resolveOverlaps", () => {
     expect(result[0].end).toBe(12);
   });
 
-  test("overlapping keeps first", () => {
+  test("partly overlapping entities become one with the type of the longer", () => {
     const entities = [
-      { start: 0, end: 10 },
-      { start: 5, end: 15 },
+      { start: 0, end: 10, type: "ENV_SECRET" },
+      { start: 5, end: 40, type: "PEM_PRIVATE_KEY" },
+      { start: 35, end: 42, type: "ENV_SECRET" },
     ];
-    const result = resolveOverlaps(entities);
-    expect(result).toHaveLength(1);
-    expect(result[0].start).toBe(0);
-    expect(result[0].end).toBe(10);
+    expect(resolveOverlaps(entities)).toEqual([{ start: 0, end: 42, type: "PEM_PRIVATE_KEY" }]);
   });
 
   test("nested entity removed", () => {

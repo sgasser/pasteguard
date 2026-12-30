@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { getConfig } from "../config";
 import { restorePlaceholders } from "../masking/context";
 import { openaiExtractor } from "../masking/extractors/openai";
 import type { OpenAIMessage, OpenAIRequest } from "../providers/openai/types";
 import { createSecretsResultFromSpans } from "../test-utils/detection-results";
-import type { SecretLocation } from "./detect";
+import { detectSecrets, type SecretLocation } from "./detect";
 import { createSecretsMaskingContext, maskRequest, maskSecrets } from "./mask";
 
 const sampleSecret = "sk-proj-abc123def456ghi789jkl012mno345pqr678stu901vwx";
@@ -68,6 +69,20 @@ describe("secrets placeholder format", () => {
 
     expect(result.masked).toBe("Stripe key: [[API_KEY_SK_1]]");
     expect(result.context.mapping["[[API_KEY_SK_1]]"]).toBe(stripeSecret);
+  });
+});
+
+describe("secrets that overlap", () => {
+  test("a private key in a variable is masked to its end", () => {
+    const dashes = "-".repeat(5);
+    const line = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC".repeat(2);
+    const key = `${dashes}BEGIN PRIVATE KEY${dashes}\n${line}\n${line}\n${dashes}END PRIVATE KEY${dashes}`;
+    const text = `JWT_SECRET="${key}"\nPORT=3000`;
+    const { locations } = detectSecrets(text, getConfig().secrets_detection);
+    const { masked, context } = maskSecrets(text, locations ?? []);
+
+    expect(masked).toBe('[[PEM_PRIVATE_KEY_1]]"\nPORT=3000');
+    expect(restorePlaceholders(masked, context)).toBe(text);
   });
 });
 
