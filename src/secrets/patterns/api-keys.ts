@@ -34,7 +34,10 @@ export const apiKeysDetector: PatternDetector = {
 
     // GitHub tokens: ghp_, gho_, ghu_, ghs_, ghr_ followed by 36+ alphanumeric chars
     if (enabledTypes.has("API_KEY_GITHUB")) {
-      const githubPattern = /gh[pousr]_[a-zA-Z0-9]{36,}/g;
+      // Fine-grained personal access tokens (github_pat_...) mix alphanumeric
+      // runs with underscores (82+ chars after the prefix), so they need
+      // their own alternative.
+      const githubPattern = /gh[pousr]_[a-zA-Z0-9]{36,}|github_pat_[a-zA-Z0-9_]{82,}/g;
       detectPattern(text, githubPattern, "API_KEY_GITHUB", matches, locations);
     }
 

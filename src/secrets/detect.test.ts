@@ -12,30 +12,39 @@ const defaultConfig: SecretsDetectionConfig = {
   scan_roles: ["user", "tool", "function", "mcp"],
 };
 
-const opensshKey = `-----BEGIN OPENSSH PRIVATE KEY-----
-b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAlwAAAAdzc2gtcn
+// Assembled at runtime: a credential-shaped literal in this file makes
+// GitHub push protection reject any push that touches it.
+const pemBlock = (label: string, body: string) =>
+  `-----BEGIN ${label}-----\n${body}\n-----END ${label}-----`;
+
+const opensshKey = pemBlock(
+  "OPENSSH PRIVATE KEY",
+  `b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAlwAAAAdzc2gtcn
 NhAAAAAwEAAQAAAIEAyK8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v
 5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v
-5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v
------END OPENSSH PRIVATE KEY-----`;
+5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v`,
+);
 
-const rsaKey = `-----BEGIN RSA PRIVATE KEY-----
-MIIEpAIBAAKCAQEAyK8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v
+const rsaKey = pemBlock(
+  "RSA PRIVATE KEY",
+  `MIIEpAIBAAKCAQEAyK8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v
 5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v
-5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v
------END RSA PRIVATE KEY-----`;
+5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v`,
+);
 
-const privateKey = `-----BEGIN PRIVATE KEY-----
-MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC4v5Q8v5Q8v5Q8v
+const privateKey = pemBlock(
+  "PRIVATE KEY",
+  `MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC4v5Q8v5Q8v5Q8v
 5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v
-5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v
------END PRIVATE KEY-----`;
+5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v`,
+);
 
-const encryptedKey = `-----BEGIN ENCRYPTED PRIVATE KEY-----
-MIIFDjBABgkqhkiG9w0BBQ0wMzAbBgkqhkiG9w0BBQwwDgQIv5Q8v5Q8v5Q8v5Q8v
+const encryptedKey = pemBlock(
+  "ENCRYPTED PRIVATE KEY",
+  `MIIFDjBABgkqhkiG9w0BBQ0wMzAbBgkqhkiG9w0BBQwwDgQIv5Q8v5Q8v5Q8v5Q8v
 5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v
-5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v
------END ENCRYPTED PRIVATE KEY-----`;
+5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v5Q8v`,
+);
 
 describe("detectSecrets", () => {
   test("returns no detection when disabled", () => {
@@ -288,19 +297,19 @@ describe("detectSecretsInSpans", () => {
   });
 });
 
-// Test data for secret types
-const openaiApiKey = "sk-proj-abc123def456ghi789jkl012mno345pqr678stu901vwx";
-const anthropicApiKey =
-  "sk-ant-api03-abc123def456ghi789jkl012mno345pqr678stu901vwxyz0123456789abcdefghijklmnopqrstuvwxyz";
-const stripeTestKey = "sk_test_abc123def456ghi789jkl012";
-const stripeLiveKey = "sk_live_xyz789abc123def456ghi789";
-const revenueCatKey = "sk_abcdefghijklmnopqrstuvwx";
-const awsAccessKey = "AKIAIOSFODNN7EXAMPLE";
-const githubToken = "ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx1234";
-const githubOAuthToken = "gho_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx5678";
+// Test data for secret types, built at runtime for the same reason as
+// pemBlock above: no credential-shaped literal sits in the source.
+const openaiApiKey = `sk-proj-${"a1".repeat(22)}`;
+const anthropicApiKey = `sk-ant-api03-${"a1-_".repeat(20)}`;
+const stripeTestKey = `sk_test_${"a1".repeat(12)}`;
+const stripeLiveKey = `sk_live_${"a1".repeat(12)}`;
+const revenueCatKey = `sk_${"a1".repeat(12)}`;
+const awsAccessKey = `AKIA${"A1".repeat(8)}`;
+const githubToken = `ghp_${"x".repeat(40)}`;
+const githubOAuthToken = `gho_${"x".repeat(40)}`;
 const jwtToken =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
-const bearerToken = "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9abcdefghijk";
+const bearerToken = `Bearer ${"Ab3".repeat(15)}ab`;
 
 describe("detectSecrets - API Keys", () => {
   const apiKeyConfig: SecretsDetectionConfig = {
@@ -404,6 +413,23 @@ describe("detectSecrets - API Keys", () => {
     expect(result.detected).toBe(false);
   });
 
+  test("detects GitHub fine-grained personal access token", () => {
+    const fineGrained = `github_pat_${"A".repeat(22)}_${"B".repeat(59)}`;
+    const result = detectSecrets(`token: ${fineGrained}`, apiKeyConfig);
+    expect(result.detected).toBe(true);
+    expect(result.matches.find((m) => m.type === "API_KEY_GITHUB")).toBeDefined();
+    // The whole token is one location, underscores included.
+    expect(result.locations).toHaveLength(1);
+    expect(result.locations?.[0].end).toBe("token: ".length + fineGrained.length);
+  });
+
+  test("avoids false positive - github_pat_ prefix but too short", () => {
+    // One char short of a real fine-grained token (82 after the prefix).
+    const short = `github_pat_${"A".repeat(22)}_${"B".repeat(58)}`;
+    const result = detectSecrets(`token: ${short}`, apiKeyConfig);
+    expect(result.detected).toBe(false);
+  });
+
   test("avoids false positive - ghp_ prefix but too short", () => {
     const text = "ghp_tooshort is not valid";
     const result = detectSecrets(text, apiKeyConfig);
@@ -472,6 +498,15 @@ describe("detectSecrets - Bearer Tokens", () => {
     const result = detectSecrets(text, bearerConfig);
     expect(result.detected).toBe(true);
     expect(result.matches[0].type).toBe("BEARER_TOKEN");
+  });
+
+  test("detects a base64 Bearer token containing + / ~ and = padding whole", () => {
+    const token = `${"Ab3+/~".repeat(10)}==`;
+    const result = detectSecrets(`Authorization: Bearer ${token}`, bearerConfig);
+    expect(result.detected).toBe(true);
+    expect(result.locations).toHaveLength(1);
+    expect(result.locations?.[0].start).toBe("Authorization: Bearer ".length);
+    expect(result.locations?.[0].end).toBe("Authorization: Bearer ".length + token.length);
   });
 
   test("avoids false positive - Bearer with short token", () => {
