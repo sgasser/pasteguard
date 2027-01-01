@@ -40,3 +40,12 @@ services:
     ports:
       - "${PASTEGUARD_DETECTOR_PORT:-5002}:5002"
     restart: unless-stopped
+
+  # Optional: masks text in images. Start with `docker compose --profile images up -d` and set
+  # pii_detection.image_masker_url to http://image-masker:5004.
+  image-masker:
+    profiles: ["images"]
+    build: ./image-masker
+    read_only: true
+    tmpfs: /tmp
+    restart: unless-stopped

@@ -76,6 +76,7 @@
         "configuration/semantic-backends",
         "configuration/gliner",
         "configuration/secrets-detection",
+        "configuration/images",
         "configuration/logging"
       ]
     }

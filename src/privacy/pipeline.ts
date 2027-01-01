@@ -1,5 +1,13 @@
+import { HTTPException } from "hono/http-exception";
 import type { Config } from "../config";
 import type { PlaceholderContext } from "../masking/context";
+import {
+  type ImageServiceConfig,
+  paintImages,
+  type ReadImage,
+  readImages,
+  withImageTexts,
+} from "../masking/images";
 import type { RequestExtractor } from "../masking/types";
 import { detectPII, maskPII, type PIIDetectResult } from "../pii/request";
 import {
@@ -8,7 +16,9 @@ import {
   secretPlaceholders,
 } from "../secrets/request";
 
-export type PrivacyPipelineConfig = Pick<Config, "mode" | "secrets_detection">;
+export type PrivacyPipelineConfig = Pick<Config, "mode" | "secrets_detection"> & {
+  pii_detection: ImageServiceConfig;
+};
 
 export interface PrivacyPipelineResult<TRequest> {
   requestAfterSecrets: TRequest;
@@ -34,8 +44,20 @@ export class PrivacyPipelineDetectionError extends Error {
 export async function processPrivacyPipeline<TRequest, TResponse>(
   request: TRequest,
   config: PrivacyPipelineConfig,
-  extractor: RequestExtractor<TRequest, TResponse>,
+  requestExtractor: RequestExtractor<TRequest, TResponse>,
 ): Promise<PrivacyPipelineResult<TRequest>> {
+  let images: ReadImage[];
+  try {
+    images = await readImages(request, config.pii_detection);
+  } catch (error) {
+    if (error instanceof HTTPException) throw error;
+    const secretsResult = { blocked: false, request, masked: false };
+    throw new PrivacyPipelineDetectionError("Image service unavailable", request, secretsResult, {
+      cause: error,
+    });
+  }
+  const extractor = withImageTexts(requestExtractor, images);
+
   const secretsResult = processSecretsRequest(request, config.secrets_detection, extractor);
   let workingRequest = secretsResult.masked ? secretsResult.request : request;
   const requestAfterSecrets = workingRequest;
@@ -62,6 +84,18 @@ export async function processPrivacyPipeline<TRequest, TResponse>(
     const masked = maskPII(workingRequest, piiResult.detection, extractor);
     workingRequest = masked.request;
     piiMaskingContext = masked.maskingContext;
+  }
+
+  try {
+    const contexts = [secretsResult.maskingContext, piiMaskingContext];
+    workingRequest = await paintImages(workingRequest, images, contexts, config.pii_detection);
+  } catch (error) {
+    throw new PrivacyPipelineDetectionError(
+      "Image service unavailable",
+      workingRequest,
+      secretsResult,
+      { cause: error },
+    );
   }
 
   return {

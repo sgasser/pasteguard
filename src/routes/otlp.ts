@@ -128,6 +128,7 @@ async function tracesHandler(c: Context) {
   const pipelineConfig = {
     mode: "mask" as const,
     secrets_detection: { ...config.secrets_detection, action: "mask" as const },
+    pii_detection: config.pii_detection,
   };
 
   let privacy: PrivacyPipelineResult<OtlpTraceRequest>;

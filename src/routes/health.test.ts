@@ -76,4 +76,24 @@ describe("GET /health", () => {
     expect(body.services).not.toHaveProperty(["pre", "sidio"].join(""));
     expect(body.timestamp).toBeDefined();
   });
+
+  test("reports the image masker when it is configured", async () => {
+    config.pii_detection.image_masker_url = "http://images.test";
+    const originalFetch = globalThis.fetch;
+    try {
+      for (const isUp of [true, false]) {
+        globalThis.fetch = mock(async () =>
+          Response.json({}, { status: isUp ? 200 : 500 }),
+        ) as unknown as typeof fetch;
+        const res = await app.request("/health");
+
+        expect(res.status).toBe(isUp ? 200 : 503);
+        const body = (await res.json()) as { services: Record<string, string> };
+        expect(body.services.image_masker).toBe(isUp ? "up" : "down");
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+      config.pii_detection.image_masker_url = undefined;
+    }
+  });
 });
