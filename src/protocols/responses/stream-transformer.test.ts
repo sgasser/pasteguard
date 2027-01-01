@@ -299,7 +299,7 @@ describe("createResponsesUnmaskingStream", () => {
     expect(result).toContain("data: [DONE]");
   });
 
-  test("flushes output text without replaying upstream event metadata", async () => {
+  test("keeps held output text in its own event at stream end", async () => {
     const piiContext = context({ "[[EMAIL_ADDRESS_1]]": "jane@example.com" });
     const source = createSSEStream([
       dataEvent({
@@ -325,11 +325,10 @@ describe("createResponsesUnmaskingStream", () => {
         item_id: "msg_1",
         output_index: 3,
         content_index: 0,
-        delta: "Email ",
+        delta: "Email [[EMAIL",
         sequence_number: 7,
         metadata: { trace: "text-once" },
       },
-      { type: "response.output_text.delta", delta: "[[EMAIL" },
       "[DONE]",
     ]);
     expect(metadataOccurrences(timeline, "text-once")).toBe(1);
@@ -393,7 +392,7 @@ describe("createResponsesUnmaskingStream", () => {
     expect(timeline).toEqual([
       {
         type: "response.output_text.delta",
-        delta: "",
+        delta: "[",
         item_id: "msg_1",
         output_index: 0,
         sequence_number: 60,
@@ -407,14 +406,12 @@ describe("createResponsesUnmaskingStream", () => {
         sequence_number: 70,
         metadata: { trace: "argument-once" },
       },
-      { type: "response.output_text.delta", delta: "[" },
       "[DONE]",
     ]);
     expect(sourceCancelled).toBe(true);
     expect(timeline.map((event) => (event === "[DONE]" ? event : event.sequence_number))).toEqual([
       60,
       70,
-      undefined,
       "[DONE]",
     ]);
     expect(metadataOccurrences(timeline, "text-once")).toBe(1);
@@ -471,7 +468,7 @@ describe("createResponsesUnmaskingStream", () => {
     expect(timeline).toEqual([
       {
         type: "response.output_text.delta",
-        delta: "",
+        delta: "[",
         item_id: "msg_cancel_error",
         output_index: 0,
         sequence_number: 90,
@@ -483,7 +480,6 @@ describe("createResponsesUnmaskingStream", () => {
         delta: '{"name":"Jane","tail":"[',
         sequence_number: 100,
       },
-      { type: "response.output_text.delta", delta: "[" },
       "[DONE]",
     ]);
     expect(cancelAttempts).toBe(1);
@@ -603,9 +599,90 @@ describe("createResponsesUnmaskingStream", () => {
     );
 
     const restored = 'print("Ann") # [';
+    expect(events).toHaveLength(4);
+    expect(events[0].delta).toBe(restored);
     expect(events[1].code).toBe(restored);
     expect(events[2].item).toEqual({ ...item, code: restored });
     expect(events[3].response).toEqual({ output: [{ ...item, code: restored }] });
+  });
+
+  test("keeps text held back at the end of one item out of the next item", async () => {
+    const piiContext = context({ "[[PERSON_1]]": "Ann" });
+    const summary = { item_id: "rs_1", output_index: 0, summary_index: 0 };
+    const message = { item_id: "msg_1", output_index: 1, content_index: 0 };
+    const sseEvent = (event: Record<string, unknown>) =>
+      `event: ${event.type}\n${dataEvent(event)}`;
+    const source = createSSEStream([
+      sseEvent({ type: "response.reasoning_summary_text.delta", ...summary, delta: "Check a[" }),
+      sseEvent({ type: "response.reasoning_summary_text.done", ...summary, text: "Check a[" }),
+      sseEvent({ type: "response.output_text.delta", ...message, delta: "Hi [[PERSON_1]]" }),
+      sseEvent({ type: "response.output_text.done", ...message, text: "Hi [[PERSON_1]]" }),
+      sseEvent({ type: "response.completed", response: { output: [] } }),
+    ]);
+
+    const result = await consumeStream(
+      createResponsesUnmaskingStream(source, piiContext, defaultConfig),
+    );
+
+    expect(dataEvents(result).map((event) => [event.type, event.delta ?? event.text])).toEqual([
+      ["response.reasoning_summary_text.delta", "Check a["],
+      ["response.reasoning_summary_text.done", "Check a["],
+      ["response.output_text.delta", "Hi Ann"],
+      ["response.output_text.done", "Hi Ann"],
+      ["response.completed", undefined],
+    ]);
+    // Every data line still follows its own event line.
+    const lines = result.split("\n").filter(Boolean);
+    for (let index = 0; index < lines.length; index += 2) {
+      expect(lines[index]).toBe(`event: ${JSON.parse(lines[index + 1].slice(6)).type}`);
+    }
+  });
+
+  test("keeps deltas with a new item_id each in one stream by output_index", async () => {
+    const piiContext = context({ "[[PERSON_1]]": "Ann" });
+    const encoder = new TextEncoder();
+    const text = (itemId: string, delta: string) =>
+      dataEvent({
+        type: "response.output_text.delta",
+        item_id: itemId,
+        output_index: 0,
+        content_index: 0,
+        delta,
+      });
+    // The source stays open, so the done event only arrives if nothing waits for the stream end.
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            text("id_1", "Hi [[PER") +
+              text("id_2", "SON_1]]") +
+              dataEvent({
+                type: "response.output_text.done",
+                item_id: "id_3",
+                output_index: 0,
+                content_index: 0,
+                text: "Hi [[PERSON_1]]",
+              }),
+          ),
+        );
+      },
+    });
+    const reader = createResponsesUnmaskingStream(source, piiContext, defaultConfig).getReader();
+    const decoder = new TextDecoder();
+    let result = "";
+
+    while (!result.includes("response.output_text.done")) {
+      const read = await Promise.race([reader.read(), Bun.sleep(250).then(() => undefined)]);
+      if (!read || read.done) break;
+      result += decoder.decode(read.value, { stream: true });
+    }
+    await reader.cancel();
+
+    expect(dataEvents(result).map((event) => [event.item_id, event.delta ?? event.text])).toEqual([
+      ["id_1", "Hi "],
+      ["id_2", "Ann"],
+      ["id_3", "Hi Ann"],
+    ]);
   });
 
   test("buffers placeholders split across structured shell output deltas", async () => {
