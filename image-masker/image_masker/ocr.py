@@ -26,6 +26,12 @@ _reader = RapidOCR(
     }
 )
 
+# Small text with little contrast, such as a label in a dark diagram, is found only when the picture
+# is enlarged. The memory for it grows with the size, so the limit is the size of a 4K screen.
+_ENLARGE = 2
+_MOST_PIXELS = 3840 * 2160
+_SHORTEST_SIDE = 736  # RapidOCR enlarges smaller pictures to this
+
 # Three or more groups, such as an IP or hardware address. The reader mixes up characters in them
 # that look alike, and the detector knows exact spellings only.
 _ADDRESS_RE = re.compile(r"[\w|]+(?:[.,:-][\w|]+){2,}")
@@ -94,6 +100,8 @@ def has_ink(area: np.ndarray, background: np.ndarray) -> np.ndarray:
 
 def _read_rows(pixels: np.ndarray) -> list[list[Word]]:
     """Rows from top to bottom, the words of a row from left to right."""
+    # For finding text only: the lines are cut out of the picture as it is.
+    _reader._load_det_model().limit_side_len = _side_to_find_text(*pixels.shape[:2])
     found = _reader(pixels[:, :, ::-1])
     if not found.txts:
         return []
@@ -107,6 +115,12 @@ def _read_rows(pixels: np.ndarray) -> list[list[Word]]:
         else:
             rows.append(list(piece))
     return [sorted(row, key=lambda word: word.left) for row in rows]
+
+
+def _side_to_find_text(height: int, width: int) -> int:
+    """To what length the shorter side is enlarged before text is looked for."""
+    factor = min(_ENLARGE, max(1, (_MOST_PIXELS / (height * width)) ** 0.5))
+    return max(_SHORTEST_SIDE, round(min(height, width) * factor))
 
 
 def _is_same_row(a: Word, b: Word) -> bool:

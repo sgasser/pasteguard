@@ -9,7 +9,7 @@ import pytest
 from PIL import Image, ImageDraw, ImageFont
 
 from image_masker import server
-from image_masker.ocr import _correct, read_text
+from image_masker.ocr import _correct, _side_to_find_text, read_text
 from image_masker.paint import paint
 
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
@@ -45,6 +45,27 @@ def test_words_have_their_place_in_text_and_picture():
     boxes = [word["box"] for word in words]
     assert boxes[0][2] <= boxes[1][0] and boxes[1][2] <= boxes[2][0] < 200 < 390 < boxes[3][0]
     assert boxes[4][1] > boxes[0][3] - 10
+
+
+def test_small_light_text_is_found_in_a_large_picture():
+    # Labels of a dark diagram, drawn three times as large and made smaller, as a client does.
+    image = Image.new("RGB", (3000, 3000), "#1f2020")
+    canvas, font = ImageDraw.Draw(image), ImageFont.truetype(FONT, 21)
+    places = [(x, y) for y in range(60, 2900, 180) for x in range(90, 2600, 510)]
+    for x, y in places:
+        canvas.rectangle((x - 9, y - 6, x + 246, y + 60), fill="#585858")
+        canvas.text((x, y), "issued for", font=font, fill="#cccccc")
+        canvas.text((x, y + 30), "Ada Byte", font=font, fill="#cccccc")
+    text, _ = read(image.resize((1000, 1000), Image.Resampling.LANCZOS))
+
+    assert text.count("Byte") == len(places)
+
+
+def test_a_picture_is_not_enlarged_beyond_a_4k_screen():
+    assert _side_to_find_text(300, 700) == 736
+    assert _side_to_find_text(1080, 1920) == 2160
+    assert _side_to_find_text(2160, 3840) == 2160
+    assert _side_to_find_text(4000, 6000) == 4000
 
 
 @pytest.mark.parametrize("colors", [("white", "black"), ("#1e1e1e", "#ce9178")])
