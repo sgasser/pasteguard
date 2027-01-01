@@ -638,6 +638,53 @@ describe("createResponsesUnmaskingStream", () => {
     }
   });
 
+  test("keeps deltas with a new item_id each in one stream by output_index", async () => {
+    const piiContext = context({ "[[PERSON_1]]": "Ann" });
+    const encoder = new TextEncoder();
+    const text = (itemId: string, delta: string) =>
+      dataEvent({
+        type: "response.output_text.delta",
+        item_id: itemId,
+        output_index: 0,
+        content_index: 0,
+        delta,
+      });
+    // The source stays open, so the done event only arrives if nothing waits for the stream end.
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            text("id_1", "Hi [[PER") +
+              text("id_2", "SON_1]]") +
+              dataEvent({
+                type: "response.output_text.done",
+                item_id: "id_3",
+                output_index: 0,
+                content_index: 0,
+                text: "Hi [[PERSON_1]]",
+              }),
+          ),
+        );
+      },
+    });
+    const reader = createResponsesUnmaskingStream(source, piiContext, defaultConfig).getReader();
+    const decoder = new TextDecoder();
+    let result = "";
+
+    while (!result.includes("response.output_text.done")) {
+      const read = await Promise.race([reader.read(), Bun.sleep(250).then(() => undefined)]);
+      if (!read || read.done) break;
+      result += decoder.decode(read.value, { stream: true });
+    }
+    await reader.cancel();
+
+    expect(dataEvents(result).map((event) => [event.item_id, event.delta ?? event.text])).toEqual([
+      ["id_1", "Hi "],
+      ["id_2", "Ann"],
+      ["id_3", "Hi Ann"],
+    ]);
+  });
+
   test("buffers placeholders split across structured shell output deltas", async () => {
     const piiContext = context({ "[[EMAIL_ADDRESS_1]]": "jane@example.com" });
     const shellDelta = (stdout: string) =>

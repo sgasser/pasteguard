@@ -6,7 +6,9 @@ import { restoreResponse } from "../../masking/restorer";
 import { StreamRestorer } from "../../masking/stream-restorer";
 
 // The fields that tell one delta stream apart from another: a message's text
-// parts, a reasoning summary, a function call's arguments and so on.
+// parts, a reasoning summary, a function call's arguments and so on. Some
+// endpoints send a new item_id with every delta of the same item, so item_id
+// only identifies the item when output_index is missing.
 const CHANNEL_ID_KEYS = ["item_id", "output_index", "content_index", "summary_index"] as const;
 
 // Done events that end every delta stream inside them, of any type.
@@ -40,20 +42,29 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function channelIds(payload: Record<string, unknown>): ChannelIds {
+function eventIds(payload: Record<string, unknown>): ChannelIds {
   const ids: ChannelIds = {};
   for (const key of CHANNEL_ID_KEYS) {
-    if (key in payload) ids[key] = payload[key];
+    if (payload[key] !== undefined) ids[key] = payload[key];
   }
   return ids;
 }
 
+function channelIds(payload: Record<string, unknown>): ChannelIds {
+  const ids = eventIds(payload);
+  if ("output_index" in ids) delete ids.item_id;
+  return ids;
+}
+
 // A done event that names fewer fields than its deltas, such as
-// output_item.done without a content_index, ends all of them.
+// output_item.done without a content_index, ends all of them. The item is
+// compared by output_index when both name it, otherwise by item_id.
 function idsMatch(channel: ChannelIds, done: ChannelIds): boolean {
-  return CHANNEL_ID_KEYS.every(
-    (key) => !(key in channel) || !(key in done) || channel[key] === done[key],
-  );
+  const same = (key: (typeof CHANNEL_ID_KEYS)[number]) =>
+    !(key in channel) || !(key in done) || channel[key] === done[key];
+  const sameItem =
+    "output_index" in channel && "output_index" in done ? same("output_index") : same("item_id");
+  return sameItem && same("content_index") && same("summary_index");
 }
 
 export function createResponsesUnmaskingStream(
@@ -129,14 +140,14 @@ export function createResponsesUnmaskingStream(
     if (CONTAINER_DONE_TYPES.has(type)) {
       const ids =
         type === "response.output_item.done" && isRecord(payload.item)
-          ? channelIds({ item_id: payload.item.id, output_index: payload.output_index })
-          : channelIds(payload);
+          ? eventIds({ item_id: payload.item.id, output_index: payload.output_index })
+          : eventIds(payload);
       releaseChannels((channel) => idsMatch(channel.ids, ids));
       return;
     }
 
     const deltaType = `${type.slice(0, -".done".length)}.delta`;
-    const ids = channelIds(payload);
+    const ids = eventIds(payload);
     releaseChannels((channel) => channel.type === deltaType && idsMatch(channel.ids, ids));
   }
 
